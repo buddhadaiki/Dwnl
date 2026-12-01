@@ -1,5 +1,5 @@
 import type { BrowserAPI, BrowserPort } from './browser.js';
-import { decodeMessage, decodeRequest, HOST_NAME, MAX_MESSAGE_BYTES, type Analysis, type Capabilities, type CompletedFile, type Dependency, type Destination, type ListFormatsResult, type Progress, type StartPayload, type VideoChoice } from './protocol.js';
+import { decodeMessage, decodeRequest, HOST_NAME, MAX_MESSAGE_BYTES, ProtocolDecodeError, type Analysis, type Capabilities, type CompletedFile, type Dependency, type Destination, type ListFormatsResult, type Progress, type StartPayload, type VideoChoice } from './protocol.js';
 
 export const DESKTOP_PORT = 'dwnl-desktop-v2';
 // The worker keeps the outcome of the latest search here, so a panel that
@@ -87,7 +87,13 @@ export class DesktopClient {
   get busy(): boolean { return this.pending.size > 0; }
   request<M extends DesktopMethod>(method: M, payload: DesktopPayloads[M], id: string = crypto.randomUUID()): Promise<DesktopResults[M]> {
     try {
-      const request = desktopRequest({ version: 2, id, method, payload });
+      let request: DesktopRequest;
+      try { request = desktopRequest({ version: 2, id, method, payload }); } catch (error) {
+        // Refused here, the request never left the panel: the connection is
+        // fine and the person can fix what they asked for.
+        if (!(error instanceof ProtocolDecodeError)) throw error;
+        throw new DesktopError('INVALID_SELECTION', method === 'analyze' ? 'Este link não é de um site suportado. Cole um link https do YouTube, TikTok, Instagram ou X.' : 'A opção escolhida não está mais disponível. Analise o link novamente.');
+      }
       const signature = JSON.stringify(request);
       const previous = this.pending.get(id);
       if (previous) {
