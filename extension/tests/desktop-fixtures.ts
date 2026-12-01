@@ -1,6 +1,7 @@
 import type { BrowserAPI, BrowserPort } from '../src/browser.js';
 import { registerDesktopWorker } from '../src/desktop-worker.js';
 import { DESKTOP_PORT, type DesktopRequest, type DesktopSnapshot, type DesktopTask } from '../src/desktop-client.js';
+import type { VideoChoice } from '../src/protocol.js';
 import { analysis } from './fixtures.js';
 export function channel(sender?: BrowserPort['sender']) {
   const messages = [new Set<(value: unknown) => void>(), new Set<(value: unknown) => void>()], disconnects = [new Set<() => void>(), new Set<() => void>()];
@@ -16,10 +17,16 @@ export function channel(sender?: BrowserPort['sender']) {
 }
 export function environment() {
   const onConnect = new Set<(port: BrowserPort) => void>(), requests: DesktopRequest[] = [], nativeChannels: ReturnType<typeof channel>[] = [];
-  const storage: Record<string, unknown> = {};
+  const storage: Record<string, unknown> = {}, session: Record<string, unknown> = {};
   const snapshot: DesktopSnapshot = { version: '0.2.0', readiness: 'ready', capabilities: { video: true, mp3: true, networkAccess: true }, dependencies: [], destination: { destinationId: 'destination-a', label: 'Downloads' }, paused: false, tasks: [] };
-  const env = { snapshot, storage, requests, nativeChannels, defer: '' as string, enqueueError: '' as string, tabReads: 0, media: analysis(), storageError: false };
-  const reply = (port: BrowserPort, request: DesktopRequest, result: unknown) => port.postMessage({ version: 2, id: request.id, result });
+  // The app keeps its searches in memory: clearing `analyses` plays an app restart.
+  const env = { snapshot, storage, session, requests, nativeChannels, defer: '' as string, enqueueError: '' as string, analyzeError: '' as string, folderError: '' as string, tabReads: 0, media: analysis(), formats: [] as VideoChoice[], analyses: new Set<string>(), storageError: false };
+  // Like the app, every search answered is kept until a restart.
+  const reply = (port: BrowserPort, request: DesktopRequest, result: unknown) => {
+    if (request.method === 'analyze') env.analyses.add((result as { analysisId: string }).analysisId);
+    port.postMessage({ version: 2, id: request.id, result });
+  };
+  const refuse = (port: BrowserPort, request: DesktopRequest, code: string, message = 'Falha de teste') => port.postMessage({ version: 2, id: request.id, error: { code, message } });
   const browser: BrowserAPI = {
     runtime: {
       id: 'extension-a', getManifest: () => ({ version: '0.2.0' }), getURL: path => 'chrome-extension://extension-a/' + path,
@@ -31,7 +38,13 @@ export function environment() {
           const request = value as DesktopRequest; requests.push(request);
           if (env.defer === request.method) return;
           if (request.method === 'snapshot') reply(pair.worker, request, structuredClone(snapshot));
-          else if (request.method === 'analyze') reply(pair.worker, request, structuredClone(env.media));
+          else if (request.method === 'analyze') { if (env.analyzeError) refuse(pair.worker, request, env.analyzeError); else reply(pair.worker, request, structuredClone(env.media)); }
+          else if (request.method === 'listFormats') {
+            const payload = request.payload as { analysisId: string; itemId: string };
+            if (!env.analyses.has(payload.analysisId)) refuse(pair.worker, request, 'APP_ERROR', 'Analise a página novamente.');
+            else reply(pair.worker, request, { analysisId: payload.analysisId, itemId: payload.itemId, choices: structuredClone(env.formats), omittedMetadata: false });
+          }
+          else if (request.method === 'openFolder') { if (env.folderError) refuse(pair.worker, request, 'APP_ERROR', env.folderError); else reply(pair.worker, request, { ok: true }); }
           else if (request.method === 'enqueue') {
             if (env.enqueueError) { pair.worker.postMessage({ version: 2, id: request.id, error: { code: env.enqueueError, message: 'Falha de teste' } }); return; }
             const payload = request.payload as { requestId: string; mode: 'video' | 'mp3' };
@@ -46,8 +59,11 @@ export function environment() {
       },
     },
     tabs: { query: async () => { env.tabReads++; return [{ url: 'https://www.youtube.com/shorts/public' }]; } },
-    storage: { local: { get: async key => ({ [key]: storage[key] }), set: async values => { if (env.storageError) throw new Error('storage failed'); Object.assign(storage, structuredClone(values)); } } },
+    storage: {
+      local: { get: async key => ({ [key]: storage[key] }), set: async values => { if (env.storageError) throw new Error('storage failed'); Object.assign(storage, structuredClone(values)); } },
+      session: { get: async key => (key in session ? { [key]: structuredClone(session[key]) } : {}), set: async values => { Object.assign(session, structuredClone(values)); }, remove: async key => { delete session[key]; } },
+    },
   };
   registerDesktopWorker(browser);
-  return { ...env, state: env, browser, connectPort: (port: BrowserPort) => onConnect.forEach(fn => fn(port)), reply };
+  return { ...env, state: env, browser, connectPort: (port: BrowserPort) => onConnect.forEach(fn => fn(port)), reply, refuse };
 }

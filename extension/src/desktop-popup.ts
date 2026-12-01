@@ -1,20 +1,35 @@
 import { browserAPI, type BrowserAPI } from './browser.js';
-import { DESKTOP_PORT, DesktopClient, DesktopError, bestDesktopVideo, desktopRequest, type DesktopSnapshot, type EnqueuePayload } from './desktop-client.js';
+import { pendingReload } from './installed-version.js';
+import { DESKTOP_PORT, DRAFT_KEY, SEARCH_KEY, TRANSPORT_ERRORS, DesktopClient, DesktopError, analysisExpired, carrySession, forgottenByApp, bestDesktopVideo, desktopRequest, desktopResponse, searchOutcome, type DesktopSnapshot, type DesktopTask, type EnqueuePayload, type SearchOutcome } from './desktop-client.js';
 import type { Analysis, MediaItem, MP3Bitrate, VideoChoice } from './protocol.js';
 import { qualityName, sizeName } from './quality.js';
 
 const PENDING_KEY = 'dwnl-pending-enqueue-v2';
-export function mountDesktopPopup(doc: Document, browser: BrowserAPI): () => void {
+interface Draft { url: string; searchId?: string; analysis?: Analysis; itemId?: string; mode?: 'video' | 'mp3'; quality?: string }
+function draft(value: unknown): Draft | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { url, searchId, analysis, itemId, mode, quality } = value as Record<string, unknown>;
+  if (typeof url !== 'string' || url.length > 8192) return undefined;
+  if (searchId !== undefined && (typeof searchId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(searchId))) return undefined;
+  if (analysis !== undefined) { try { desktopResponse({ version: 2, id: 'kept', result: analysis }, 'analyze'); } catch { return { url }; } }
+  return { url, ...(typeof searchId === 'string' ? { searchId } : {}), ...(analysis !== undefined ? { analysis: analysis as Analysis, ...(typeof itemId === 'string' ? { itemId } : {}), ...(mode === 'video' || mode === 'mp3' ? { mode } : {}), ...(typeof quality === 'string' ? { quality } : {}) } : {}) };
+}
+const RECENT_LIMIT = 3;
+// The app's own video and MP3 glyphs (host/cmd/dwnl-app/frontend/app.js).
+const MODE_ICONS = { video: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 4.5 2.5-4.5 2.5z"/>', mp3: '<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>' };
+export function mountDesktopPopup(doc: Document, browser: BrowserAPI, readManifest?: (url: string) => Promise<string>): () => void {
   const element = <T extends HTMLElement>(id: string) => doc.getElementById(id) as T;
   const client = new DesktopClient(() => browser.runtime.connect({ name: DESKTOP_PORT }), () => browser.runtime.lastError?.message);
   const url = element<HTMLInputElement>('url'), quality = element<HTMLSelectElement>('quality'), mode = element<HTMLSelectElement>('mode'), itemSelect = element<HTMLSelectElement>('item');
-  let snapshot: DesktopSnapshot | undefined, analysis: Analysis | undefined, pending: EnqueuePayload | undefined;
+  let snapshot: DesktopSnapshot | undefined, analysis: Analysis | undefined, pending: EnqueuePayload | undefined, searchId: string | undefined;
   let busy = false, refreshing = false, stopped = false, connected = false, timer: ReturnType<typeof setTimeout> | undefined;
   // The readiness the quality block was drawn with: capabilities are known only after preparing.
   let qualityReadiness: DesktopSnapshot['readiness'] | undefined;
   const listeners: (() => void)[] = [];
   const on = (id: string, event: string, action: (event: Event) => void) => { const node = element(id); node.addEventListener(event, action); listeners.push(() => node.removeEventListener(event, action)); };
-  const feedback = (text: string, error = false) => { const node = element('feedback'); node.textContent = text; node.hidden = !text; node.dataset.error = String(error); };
+  const say = (id: string) => (text: string, error = false) => { const node = element(id); node.textContent = text; node.hidden = !text; node.dataset.error = String(error); };
+  // The panel's general line sits at the top; the list answers under itself.
+  const feedback = say('feedback'), recentStatus = say('recent-status');
   const current = (): MediaItem | undefined => analysis?.items.find(item => item.itemId === itemSelect.value);
   // 'degraded' still serves requests; the app checks each capability itself.
   const ready = () => connected && !!snapshot && snapshot.readiness !== 'preparing';
@@ -34,6 +49,7 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI): () => voi
     element<HTMLButtonElement>('retry-enqueue').disabled = busy || !ready();
     element<HTMLButtonElement>('reconnect').hidden = connected;
     element<HTMLButtonElement>('reconnect').disabled = busy;
+    for (const button of element('recent').querySelectorAll('button')) button.disabled = busy || !connected;
     // Once a video is found, "Adicionar à fila" is the one primary action.
     element('analyze').classList.toggle('primary', !analysis);
   }
@@ -55,11 +71,32 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI): () => voi
       if (percent === undefined) progress.removeAttribute('aria-valuenow'); else progress.setAttribute('aria-valuenow', String(Math.round(percent)));
       (progress.firstElementChild as HTMLElement).style.transform = percent === undefined ? '' : 'scaleX(' + percent / 100 + ')';
       element('continue').hidden = !snapshot.paused || queued === 0;
+      renderRecent(tasks);
       if (snapshot.error && !busy) feedback(snapshot.error, true);
       // A search shown while the app prepared offers MP3 once it is known.
       if (analysis && qualityReadiness === 'preparing' && snapshot.readiness !== 'preparing') renderQuality(quality.value);
     }
     controls();
+  }
+  // The last completed downloads, newest first, as in the app's history.
+  // Rows are rebuilt only when that list changes, so a focused button survives polls.
+  let recentShown = '';
+  function renderRecent(tasks: DesktopTask[]): void {
+    const done = tasks.filter(task => task.state === 'completed').slice(-RECENT_LIMIT).reverse();
+    element('recent-section').hidden = done.length === 0;
+    const shown = JSON.stringify(done.map(task => [task.id, task.title, task.mode]));
+    if (shown === recentShown) return;
+    recentShown = shown;
+    element('recent').replaceChildren(...done.map(task => {
+      const row = doc.createElement('li'); row.className = 'recent-row';
+      // Static markup only; the title goes in as text below.
+      row.innerHTML = '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">' + MODE_ICONS[task.mode] + '</svg><span class="recent-title"></span><button class="link-button" type="button">Mostrar na pasta</button>';
+      const title = row.querySelector<HTMLElement>('.recent-title')!, button = row.querySelector('button')!;
+      title.textContent = title.title = task.title || 'Download concluído';
+      title.id = 'recent-' + task.id;
+      button.dataset.id = task.id; button.setAttribute('aria-describedby', title.id);
+      return row;
+    }));
   }
   function renderQuality(selected?: string): void {
     const item = current(); quality.replaceChildren();
@@ -83,7 +120,7 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI): () => voi
     controls();
   }
   const fail = (error: unknown) => {
-    if (!(error instanceof DesktopError) || ['TIMEOUT', 'DISCONNECTED', 'MISSING_HOST', 'APP_UNAVAILABLE', 'INVALID_MESSAGE', 'INCOMPATIBLE_PROTOCOL'].includes(error.code)) { connected = false; renderSnapshot(); }
+    if (!(error instanceof DesktopError) || TRANSPORT_ERRORS.includes(error.code)) { connected = false; renderSnapshot(); }
     feedback(error instanceof Error ? error.message : 'Não foi possível concluir a ação.', true);
   };
   async function refresh(): Promise<void> {
@@ -96,7 +133,7 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI): () => voi
   async function action(work: () => Promise<void>): Promise<void> {
     if (busy) return;
     busy = true; controls(); feedback('');
-    try { await work(); } catch (error) { fail(error); } finally { busy = false; controls(); if (connected) await refresh(); }
+    try { await work(); } catch (error) { if (!stopped) fail(error); } finally { busy = false; if (!stopped) controls(); if (connected) await refresh(); }
   }
   async function sendPending(): Promise<void> {
     if (!pending) return;
@@ -112,32 +149,55 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI): () => voi
         const accepted = confirmed.tasks.some(task => task.requestId === pending!.requestId);
         await browser.storage.local.set({ [PENDING_KEY]: null }); pending = undefined;
         if (accepted) { feedback('Envio confirmado na fila do app.'); return; }
+        // Refused: a reopened panel keeps the link, and searches again since the app may have dropped this search.
+        if (analysis) keep({ url: url.value });
       }
       throw error;
     }
   }
-  on('analyze-form', 'submit', event => { event.preventDefault(); void action(async () => {
-    analysis = undefined; element('selection').hidden = true;
-    feedback('Analisando o vídeo…');
-    const result = await client.request('analyze', { url: url.value.trim() });
+  // Chrome closes this panel whenever it loses focus. What the person picked is
+  // kept in session storage after each of their actions, never from a render.
+  const keep = (draft: Draft | null) => { const session = browser.storage.session; if (session) void (draft ? session.set({ [DRAFT_KEY]: draft }) : session.remove(DRAFT_KEY)).catch(() => undefined); };
+  const keepCurrent = () => keep({ url: url.value, ...(searchId ? { searchId } : {}), ...(analysis ? { analysis, itemId: itemSelect.value, mode: mode.value as Draft['mode'], quality: quality.value } : {}) });
+  const forgetSearch = () => { analysis = undefined; searchId = undefined; element('selection').hidden = true; };
+  function show(result: Analysis, picked?: Pick<Draft, 'itemId' | 'mode' | 'quality'>): void {
     analysis = result; itemSelect.replaceChildren();
     for (const item of result.items) { const option = doc.createElement('option'); option.value = item.itemId; option.textContent = item.title; itemSelect.append(option); }
+    if (picked?.itemId && result.items.some(item => item.itemId === picked.itemId)) itemSelect.value = picked.itemId;
+    if (picked?.mode) mode.value = picked.mode;
     // A single video is already named by the title; the picker is for posts with several.
     element('item-field').hidden = result.items.length <= 1;
-    element('selection').hidden = false; renderQuality(); feedback('');
-  }); });
-  on('current-tab', 'click', () => { void action(async () => { const [tab] = await browser.tabs.query({ active: true, currentWindow: true }); if (!tab?.url) throw new Error('Não foi possível ler esta aba. Cole o link do vídeo.'); url.value = tab.url; analysis = undefined; element('selection').hidden = true; }); });
-  on('url', 'input', () => { analysis = undefined; element('selection').hidden = true; controls(); });
-  on('item', 'change', () => renderQuality());
-  on('mode', 'change', () => renderQuality());
-  on('quality', 'change', () => renderQuality(quality.value));
+    element('selection').hidden = false; renderQuality(picked?.quality);
+  }
+  // The same id asks the worker for a search it may still be running or already have.
+  async function search(target: string, id: string = crypto.randomUUID()): Promise<void> {
+    forgetSearch(); searchId = id; keepCurrent();
+    feedback('Analisando o vídeo…');
+    let result: Analysis;
+    try { result = await client.request('analyze', { url: target }, id); }
+    catch (error) {
+      // Closing the panel ends its connection, not the search: the worker keeps it for the next panel.
+      if (!stopped) { searchId = undefined; keepCurrent(); }
+      throw error;
+    }
+    show(result); feedback(''); keepCurrent();
+  }
+  // The field takes the link exactly as sent, so the kept draft and the worker's
+  // search name the same link (Chrome leaves a pasted non-breaking space in it).
+  on('analyze-form', 'submit', event => { event.preventDefault(); url.value = url.value.trim(); void action(() => search(url.value)); });
+  on('current-tab', 'click', () => { void action(async () => { const [tab] = await browser.tabs.query({ active: true, currentWindow: true }); if (!tab?.url) throw new Error('Não foi possível ler esta aba. Cole o link do vídeo.'); url.value = tab.url; forgetSearch(); keepCurrent(); }); });
+  on('url', 'input', () => { forgetSearch(); keepCurrent(); controls(); });
+  on('item', 'change', () => { renderQuality(); keepCurrent(); });
+  on('mode', 'change', () => { renderQuality(); keepCurrent(); });
+  on('quality', 'change', () => { renderQuality(quality.value); keepCurrent(); });
   on('more-formats', 'click', () => { void action(async () => {
     const item = current(); if (!item?.formatsCursor || !analysis) return;
     const selected = quality.value;
     const result = await client.request('listFormats', { analysisId: analysis.analysisId, itemId: item.itemId, cursor: item.formatsCursor });
     if (result.analysisId !== analysis.analysisId || result.itemId !== item.itemId) throw new DesktopError('INVALID_MESSAGE', 'As qualidades não pertencem a este vídeo.');
     item.videoChoices = [...item.videoChoices, ...result.choices.filter(c => !item.videoChoices.some(old => old.optionId === c.optionId))];
-    item.formatsCursor = result.nextCursor; renderQuality(selected);
+    if (result.nextCursor) item.formatsCursor = result.nextCursor; else delete item.formatsCursor;
+    renderQuality(selected); keepCurrent();
   }); });
   on('enqueue', 'click', () => { void action(async () => {
     const item = current(); if (!analysis || !item || !snapshot || !quality.value) return;
@@ -145,6 +205,9 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI): () => voi
     const payload: EnqueuePayload = mode.value === 'mp3' ? { ...common, mode: 'mp3', bitrateKbps: Number(quality.value) as MP3Bitrate } : { ...common, mode: 'video', videoOptionId: quality.value };
     // Persist the exact user intent before IPC; a lost acknowledgment must reuse it.
     await browser.storage.local.set({ [PENDING_KEY]: payload }); pending = payload;
+    // From here the pending send stands for this video: a reopened panel must
+    // not offer it again, or confirming the send and adding it anew would queue it twice.
+    keep(null);
     await sendPending();
   }); });
   on('retry-enqueue', 'click', () => { void action(sendPending); });
@@ -152,16 +215,88 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI): () => voi
   const open = () => { void action(async () => { await client.request('openApp', {}); }); };
   on('open-app', 'click', open); on('brand', 'click', event => { event.preventDefault(); open(); });
   on('continue', 'click', () => { void action(async () => { await client.request('continue', {}); feedback('Fila liberada para continuar.'); }); });
-  on('reconnect', 'click', () => { client.disconnect(); void refresh(); });
+  // The app checks the file and opens Explorer with it selected. Explorer usually
+  // takes the focus and Chrome closes this panel; if Windows keeps it behind
+  // Chrome, the line under the list says where it went.
+  on('recent', 'click', event => {
+    const id = (event.target as Element).closest<HTMLButtonElement>('button[data-id]')?.dataset.id;
+    if (id) void action(async () => {
+      recentStatus('');
+      try { await client.request('openFolder', { id }); }
+      catch (error) {
+        // The app's answer about the file belongs to the list; a lost connection to the panel's status.
+        if (error instanceof DesktopError && !TRANSPORT_ERRORS.includes(error.code)) { recentStatus(error.message, true); return; }
+        throw error;
+      }
+      recentStatus('Pasta aberta no Explorador de Arquivos.');
+    });
+  });
+  on('reconnect', 'click', () => { client.disconnect(); void refresh().then(restore); });
+  // What the last panel kept comes back once, after the app's first answer.
+  let restorable = true;
+  async function restore(): Promise<void> {
+    if (!restorable || stopped) return;
+    let kept: Draft | undefined, outcome: SearchOutcome | undefined;
+    try {
+      const session = browser.storage.session;
+      kept = draft((await session?.get(DRAFT_KEY))?.[DRAFT_KEY]);
+      if (kept?.searchId && !kept.analysis) outcome = searchOutcome((await session?.get(SEARCH_KEY))?.[SEARCH_KEY]);
+    } catch { restorable = false; return; }
+    if (stopped || !restorable) return;
+    const link = kept?.url.trim();
+    // Something typed while the panel was opening wins over the kept link.
+    if (!kept || !link || url.value && url.value !== link) { restorable = false; return; }
+    url.value = link;
+    // Without the app's capabilities a kept MP3 choice would turn into video:
+    // the link waits here, and the rest follows on Reconectar.
+    if (!snapshot) { controls(); return; }
+    restorable = false;
+    if (kept.analysis && analysisExpired(kept.analysis)) {
+      keep({ url: link });
+      feedback('A busca expirou. Clique em Buscar para ver as qualidades de novo.');
+    } else if (kept.analysis) {
+      const gone = await forgottenByApp(client, kept.analysis, kept.itemId);
+      // Closed meanwhile, or the person already typed another link.
+      if (stopped || url.value !== link) return;
+      if (gone) {
+        keep({ url: link });
+        feedback('O Dwnl foi reiniciado desde a busca. Clique em Buscar para ver as qualidades de novo.');
+      } else { searchId = kept.searchId; show(kept.analysis, kept); }
+    } else if (kept.searchId && outcome?.error && outcome.id === kept.searchId && outcome.url === link) {
+      // Shown once: the kept link stays for another try.
+      keep({ url: link });
+      feedback(outcome.error.message, true);
+    } else if (kept.searchId) {
+      // The worker is still searching, or kept the result while the panel was closed.
+      await action(() => search(link, kept.searchId));
+      return;
+    }
+    controls();
+  }
   async function initialize(): Promise<void> {
     busy = true; controls();
+    // The installer replaces these files while Chrome keeps running the copy it
+    // loaded, so this panel would talk to the old worker: the extension reloads
+    // first, carrying what the last panel kept. Each version change is tried once.
+    const update = await pendingReload(browser, readManifest);
+    if (update && !stopped) {
+      feedback('O Dwnl foi atualizado. Abra o painel de novo para usar a nova versão.');
+      await carrySession(browser);
+      // Long enough to read; Chrome closes this panel with the reload.
+      if (!stopped) timer = setTimeout(() => { void update(); }, 1200);
+      return;
+    }
     try {
       const saved = (await browser.storage.local.get(PENDING_KEY))[PENDING_KEY];
       if (saved) { const request = desktopRequest({ version: 2, id: 'restore', method: 'enqueue', payload: saved }); pending = request.payload as EnqueuePayload; feedback('Um envio anterior aguarda confirmação. Use “Confirmar envio pendente” para consultar/enviar a mesma tarefa.'); }
     } catch (error) { feedback('Não foi possível recuperar o envio pendente. Abra o app para conferir a fila antes de adicionar outro.', true); stopped = true; }
     finally { busy = false; controls(); }
     if (stopped) return;
+    // A pending send stands for the kept video; offering it too could queue it twice.
+    if (pending) { keep(null); restorable = false; }
     await refresh();
+    // After the first snapshot, so a kept MP3 choice meets the app's capabilities.
+    await restore();
     // Preparing takes seconds at most; following it closely unlocks
     // "Adicionar à fila" as soon as the app is ready.
     const preparing = () => snapshot?.readiness === 'preparing';

@@ -14,5 +14,6 @@
 <button id="enqueue" class="button primary wide" type="button">Adicionar à fila</button></section>
 <button id="retry-enqueue" class="button primary wide" type="button" hidden>Confirmar envio pendente</button>
 <section id="queue-section" class="queue" aria-labelledby="queue-title"><div class="section-heading"><h2 id="queue-title">Fila do aplicativo</h2><button id="continue" class="link-button" type="button" hidden>Continuar fila</button></div><div class="card queue-card"><p id="queue">Aguardando conexão.</p><div id="queue-progress" class="progress" role="progressbar" aria-labelledby="queue" aria-valuemin="0" aria-valuemax="100" hidden><div class="progress-fill"></div></div></div></section>
+<section id="recent-section" class="recent" aria-labelledby="recent-heading" hidden><div class="section-heading"><h2 id="recent-heading">Concluídos</h2></div><ul id="recent" class="card recent-list"></ul><p id="recent-status" class="notice" role="status" aria-live="polite" hidden></p></section>
 <footer class="hint">O app continua baixando quando você fecha o navegador.</footer>
 </main><script type="module" src="src/desktop-popup.js"></script></body></html>
