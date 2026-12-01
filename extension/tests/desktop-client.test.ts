@@ -12,6 +12,12 @@ function endpoint() {
 describe('desktop transport boundaries', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+  it('asks the app to show a finished download by its id only', () => {
+    expect(desktopRequest({ version: 2, id: 'show-1', method: 'openFolder', payload: { id: 'job-1' } })).toMatchObject({ method: 'openFolder', payload: { id: 'job-1' } });
+    for (const payload of [{}, { id: 'job-1', path: 'C:\\Users\\x\\video.mp4' }, { id: '../job' }, { id: 7 }])
+      expect(() => desktopRequest({ version: 2, id: 'show-1', method: 'openFolder', payload })).toThrow();
+    expect(() => desktopRequest({ version: 2, id: 'open-1', method: 'openFile', payload: { id: 'job-1' } })).toThrow();
+  });
   it('accepts preparing snapshots immediately without waiting for dependency checks', async () => {
     const wire = endpoint(), client = new DesktopClient(() => wire.port);
     const result = client.request('snapshot', {}, 'snapshot-1');

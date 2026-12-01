@@ -1,15 +1,23 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DesktopTask } from '../src/desktop-client.js';
 import { mountDesktopPopup } from '../src/desktop-popup.js';
 import { environment } from './desktop-fixtures.js';
 const html = readFileSync('extension/desktop-popup.html', 'utf8');
 const cleanup: (() => void)[] = [];
-afterEach(() => { cleanup.splice(0).forEach(fn => fn()); document.body.innerHTML = ''; });
+afterEach(() => { cleanup.splice(0).forEach(fn => fn()); document.body.innerHTML = ''; vi.useRealTimers(); });
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-async function mount(host = environment()) { document.body.innerHTML = /<body>([\s\S]*?)<\/body>/.exec(html)![1].replace(/<script[\s\S]*?<\/script>/g, ''); cleanup.push(mountDesktopPopup(document, host.browser)); await tick(); return host; }
+async function mount(host = environment(), readManifest?: (url: string) => Promise<string>) { document.body.innerHTML = /<body>([\s\S]*?)<\/body>/.exec(html)![1].replace(/<script[\s\S]*?<\/script>/g, ''); cleanup.push(mountDesktopPopup(document, host.browser, readManifest)); await tick(); return host; }
 async function analyze() { element<HTMLInputElement>('url').value = 'https://www.youtube.com/shorts/public'; element('analyze-form').dispatchEvent(new Event('submit', { cancelable: true })); await tick(); }
+// Chrome closes the popup when it loses focus; the next click on the icon mounts a new one.
+async function reopen(host: ReturnType<typeof environment>) { cleanup.pop()!(); document.body.innerHTML = ''; return mount(host); }
+const choose = (id: string, value: string) => { element<HTMLSelectElement>(id).value = value; element(id).dispatchEvent(new Event('change')); };
+const searches = (host: ReturnType<typeof environment>) => host.requests.filter(request => request.method === 'analyze');
+const completed = (n: number, overrides: Partial<DesktopTask> = {}): DesktopTask => ({ id: 'done-' + n, requestId: 'request-' + n, url: '', title: 'Concluído ' + n, mode: 'video', state: 'completed', createdAt: new Date(Date.UTC(2026, 10, n)).toISOString(), ...overrides });
+const recentTitles = () => [...element('recent').querySelectorAll('li')].map(row => row.querySelector('.recent-title')!.textContent);
+const folderButtons = () => [...element('recent').querySelectorAll<HTMLButtonElement>('button')];
 describe('desktop quick panel', () => {
   it('reads active tab only on explicit gesture, then analyzes and sends exact quality', async () => {
     const host = await mount(); expect(host.state.tabReads).toBe(0);
@@ -79,5 +87,259 @@ describe('desktop quick panel', () => {
     expect(host.storage['dwnl-pending-enqueue-v2']).toBeNull();
     expect(element<HTMLButtonElement>('analyze').disabled).toBe(false);
     expect(element('feedback').textContent).toContain('Falha de teste');
+  });
+});
+describe('recent downloads in the panel', () => {
+  it('lists the three latest completed downloads, newest first', async () => {
+    const host = environment();
+    host.snapshot.tasks.push(completed(1), completed(2), completed(3, { state: 'failed' }), completed(4), completed(5, { mode: 'mp3' }), completed(6, { state: 'queued' }));
+    await mount(host);
+    expect(element('recent-section').hidden).toBe(false);
+    expect(recentTitles()).toEqual(['Concluído 5', 'Concluído 4', 'Concluído 2']);
+    expect(folderButtons().map(button => button.textContent)).toEqual(['Mostrar na pasta', 'Mostrar na pasta', 'Mostrar na pasta']);
+  });
+  it('shows a completed download in its folder through the app', async () => {
+    const host = environment(); host.snapshot.tasks.push(completed(1), completed(2));
+    await mount(host);
+    folderButtons()[1].click(); await tick();
+    expect(host.requests.filter(request => request.method === 'openFolder').map(request => request.payload)).toEqual([{ id: 'done-1' }]);
+    // Windows may keep Explorer behind Chrome; the panel then says where it went.
+    expect(element('recent-status').hidden).toBe(false);
+    expect(element('recent-status').textContent).toBe('Pasta aberta no Explorador de Arquivos.');
+    expect(element('recent-status').dataset.error).toBe('false');
+    expect(element('feedback').hidden).toBe(true);
+  });
+  // Shown under the list, where the person clicked, not at the top of a scrolled panel.
+  it('explains under the list when the file is no longer in its folder and stays connected', async () => {
+    const host = environment(); host.snapshot.tasks.push(completed(1));
+    host.state.folderError = 'O arquivo mudou ou não está mais disponível';
+    await mount(host);
+    folderButtons()[0].click(); await tick();
+    expect(element('recent-status').textContent).toBe('O arquivo mudou ou não está mais disponível');
+    expect(element('recent-status').dataset.error).toBe('true');
+    expect(element('feedback').hidden).toBe(true);
+    expect(element('status').textContent).toContain('pronto');
+    host.state.folderError = '';
+    folderButtons()[0].click(); await tick();
+    expect(element('recent-status').dataset.error).toBe('false');
+  });
+  it('reports a lost app connection as a connection problem', async () => {
+    const host = environment(); host.snapshot.tasks.push(completed(1));
+    await mount(host);
+    host.state.defer = 'openFolder';
+    folderButtons()[0].click(); await tick();
+    host.nativeChannels.at(-1)!.worker.disconnect(); await tick();
+    expect(element('status').textContent).toBe('Aplicativo desconectado');
+    expect(element('feedback').dataset.error).toBe('true');
+    expect(element('recent-status').hidden).toBe(true);
+  });
+  it('stays hidden until a download completes', async () => {
+    const host = environment(); host.snapshot.tasks.push(completed(1, { state: 'downloading' }), completed(2, { state: 'canceled' }));
+    await mount(host);
+    expect(element('recent-section').hidden).toBe(true);
+    host.snapshot.tasks[0].state = 'completed';
+    for (let i = 0; i < 200 && element('recent-section').hidden; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    expect(recentTitles()).toEqual(['Concluído 1']);
+  });
+  it('keeps the same buttons across polls so focus survives', async () => {
+    const host = environment(); host.snapshot.tasks.push(completed(1));
+    await mount(host);
+    const button = folderButtons()[0]; button.focus();
+    const polls = () => host.requests.filter(request => request.method === 'snapshot').length, before = polls();
+    for (let i = 0; i < 200 && polls() === before; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    await tick();
+    expect(folderButtons()[0]).toBe(button);
+    expect(document.activeElement).toBe(button);
+  });
+});
+describe('a search survives the panel closing', () => {
+  it('keeps the found video and the chosen format and quality', async () => {
+    const host = await mount(); await analyze();
+    choose('mode', 'mp3'); choose('quality', '320');
+    await reopen(host);
+    expect(element<HTMLInputElement>('url').value).toBe('https://www.youtube.com/shorts/public');
+    expect(element('selection').hidden).toBe(false);
+    expect(element('media-title').textContent).toBe('Um vídeo público');
+    expect(element<HTMLSelectElement>('mode').value).toBe('mp3');
+    expect(element<HTMLSelectElement>('quality').value).toBe('320');
+    expect(searches(host)).toHaveLength(1);
+    element<HTMLButtonElement>('enqueue').click(); await tick();
+    expect(host.requests.find(request => request.method === 'enqueue')?.payload).toMatchObject({ analysisId: 'analysis-a', itemId: 'item-a', mode: 'mp3', bitrateKbps: 320 });
+  });
+  it('shows the result of a search that finished while the panel was closed', async () => {
+    const host = environment(); host.state.defer = 'analyze'; await mount(host); await analyze();
+    expect(element('feedback').textContent).toContain('Analisando');
+    cleanup.pop()!(); document.body.innerHTML = '';
+    host.reply(host.nativeChannels[0].worker, searches(host)[0], host.state.media); await tick();
+    host.state.defer = '';
+    await mount(host);
+    expect(element('selection').hidden).toBe(false);
+    expect(element('media-title').textContent).toBe('Um vídeo público');
+    expect(element<HTMLSelectElement>('quality').value).toBe('mp41080');
+    expect(searches(host)).toHaveLength(1);
+  });
+  it('waits for a search that is still running when the panel reopens', async () => {
+    const host = environment(); host.state.defer = 'analyze'; await mount(host); await analyze();
+    await reopen(host);
+    expect(element<HTMLInputElement>('url').value).toBe('https://www.youtube.com/shorts/public');
+    expect(element('feedback').textContent).toContain('Analisando');
+    expect(searches(host)).toHaveLength(1);
+    host.reply(host.nativeChannels[0].worker, searches(host)[0], host.state.media); await tick();
+    expect(element('selection').hidden).toBe(false);
+    expect(searches(host)).toHaveLength(1);
+  });
+  it('shows once why a search failed while the panel was closed', async () => {
+    const host = environment(); host.state.defer = 'analyze'; await mount(host); await analyze();
+    cleanup.pop()!(); document.body.innerHTML = '';
+    host.refuse(host.nativeChannels[0].worker, searches(host)[0], 'ACCESS_RESTRICTED', 'Este vídeo é privado.'); await tick();
+    host.state.defer = '';
+    await mount(host);
+    expect(element('feedback').textContent).toBe('Este vídeo é privado.');
+    expect(element('feedback').dataset.error).toBe('true');
+    expect(element('selection').hidden).toBe(true);
+    expect(element<HTMLInputElement>('url').value).toBe('https://www.youtube.com/shorts/public');
+    await reopen(host);
+    expect(element('feedback').hidden).toBe(true);
+    expect(element<HTMLInputElement>('url').value).toBe('https://www.youtube.com/shorts/public');
+    expect(searches(host)).toHaveLength(1);
+  });
+  it('keeps only the link once the app has let the search expire', async () => {
+    const host = await mount(); await analyze();
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2099-01-01T00:00:01Z'));
+    await reopen(host);
+    expect(element<HTMLInputElement>('url').value).toBe('https://www.youtube.com/shorts/public');
+    expect(element('selection').hidden).toBe(true);
+    expect(element('feedback').textContent).toContain('expirou');
+    expect(element<HTMLButtonElement>('analyze').disabled).toBe(false);
+    expect(searches(host)).toHaveLength(1);
+  });
+  it('keeps a pasted link that was not searched yet', async () => {
+    const host = await mount();
+    element<HTMLInputElement>('url').value = 'https://youtu.be/pasted'; element('url').dispatchEvent(new Event('input'));
+    await reopen(host);
+    expect(element<HTMLInputElement>('url').value).toBe('https://youtu.be/pasted');
+    expect(element('selection').hidden).toBe(true);
+    expect(searches(host)).toHaveLength(0);
+  });
+  it('forgets the video once it is in the queue', async () => {
+    const host = await mount(); await analyze();
+    element<HTMLButtonElement>('enqueue').click(); await tick();
+    expect(host.snapshot.tasks).toHaveLength(1);
+    await reopen(host);
+    expect(element<HTMLInputElement>('url').value).toBe('');
+    expect(element('selection').hidden).toBe(true);
+  });
+  // The app took the video but the panel closed before hearing back: offering it
+  // again after the pending send is confirmed would add it twice.
+  it('never offers again a video whose sending was not yet confirmed', async () => {
+    const host = environment(); host.state.defer = 'enqueue'; await mount(host); await analyze();
+    element<HTMLButtonElement>('enqueue').click(); await tick();
+    const sent = host.requests.find(request => request.method === 'enqueue')!.payload as { requestId: string };
+    cleanup.pop()!(); document.body.innerHTML = '';
+    host.snapshot.tasks.push({ id: 'job-0', requestId: sent.requestId, url: 'https://www.youtube.com/shorts/public', title: 'Um vídeo público', mode: 'video', state: 'queued', createdAt: new Date().toISOString() });
+    host.state.defer = '';
+    await mount(host);
+    expect(element('feedback').textContent).toContain('confirmado');
+    expect(element('selection').hidden).toBe(true);
+    expect(element<HTMLInputElement>('url').value).toBe('');
+    await reopen(host);
+    expect(element('selection').hidden).toBe(true);
+    expect(host.requests.filter(request => request.method === 'enqueue')).toHaveLength(1);
+  });
+  // Until the app answers, its capabilities are unknown, so the kept MP3 choice waits for them.
+  it('keeps the chosen MP3 when the reopened panel only connects on Reconectar', async () => {
+    const host = await mount(); await analyze();
+    choose('mode', 'mp3'); choose('quality', '320');
+    cleanup.pop()!(); document.body.innerHTML = '';
+    host.state.defer = 'snapshot'; await mount(host);
+    host.refuse(host.nativeChannels.at(-1)!.worker, host.requests.filter(request => request.method === 'snapshot').at(-1)!, 'APP_UNAVAILABLE', 'O aplicativo não respondeu.'); await tick();
+    expect(element('status').textContent).toBe('Aplicativo desconectado');
+    expect(element<HTMLInputElement>('url').value).toBe('https://www.youtube.com/shorts/public');
+    host.state.defer = '';
+    element<HTMLButtonElement>('reconnect').click();
+    for (let i = 0; i < 200 && element('selection').hidden; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    expect(element<HTMLSelectElement>('mode').value).toBe('mp3');
+    expect(element<HTMLSelectElement>('quality').value).toBe('320');
+    expect(element('mode').querySelector<HTMLOptionElement>('option[value="mp3"]')!.disabled).toBe(false);
+    element<HTMLButtonElement>('enqueue').click(); await tick();
+    expect(host.requests.find(request => request.method === 'enqueue')?.payload).toMatchObject({ mode: 'mp3', bitrateKbps: 320 });
+  });
+  // Chrome keeps a non-breaking space that came with a pasted link; the app never sees it.
+  it('resumes a search for a link pasted with a trailing non-breaking space', async () => {
+    const host = environment(); host.state.defer = 'analyze'; await mount(host);
+    // happy-dom trims a URL field like String.prototype.trim; Chrome strips only
+    // ASCII whitespace, as a text field does here.
+    element('url').setAttribute('type', 'text');
+    element<HTMLInputElement>('url').value = 'https://www.youtube.com/shorts/public '; element('url').dispatchEvent(new Event('input'));
+    element('analyze-form').dispatchEvent(new Event('submit', { cancelable: true })); await tick();
+    expect(searches(host)[0].payload).toEqual({ url: 'https://www.youtube.com/shorts/public' });
+    cleanup.pop()!(); document.body.innerHTML = '';
+    host.reply(host.nativeChannels[0].worker, searches(host)[0], host.state.media); await tick();
+    host.state.defer = '';
+    await mount(host);
+    expect(element('status').textContent).toContain('pronto');
+    expect(element('selection').hidden).toBe(false);
+    expect(element<HTMLInputElement>('url').value).toBe('https://www.youtube.com/shorts/public');
+    expect(searches(host)).toHaveLength(1);
+  });
+  // The app keeps searches in memory only: after it restarts, the kept video cannot be sent.
+  it('keeps only the link when the app restarted since the search', async () => {
+    const host = await mount(); await analyze();
+    choose('mode', 'mp3'); choose('quality', '320');
+    host.state.analyses.clear();
+    await reopen(host);
+    expect(element<HTMLInputElement>('url').value).toBe('https://www.youtube.com/shorts/public');
+    expect(element('selection').hidden).toBe(true);
+    expect(element('feedback').textContent).toContain('reiniciado');
+    expect(element<HTMLButtonElement>('analyze').disabled).toBe(false);
+    await reopen(host);
+    expect(element('feedback').hidden).toBe(true);
+    expect(element('selection').hidden).toBe(true);
+    expect(searches(host)).toHaveLength(1);
+  });
+  // The app may have dropped the search it refused, so the panel offers to search again.
+  it('keeps only the link when the app refuses to add the video', async () => {
+    const host = environment(); host.state.enqueueError = 'APP_ERROR'; await mount(host); await analyze();
+    element<HTMLButtonElement>('enqueue').click(); await tick();
+    expect(element('feedback').textContent).toContain('Falha de teste');
+    await reopen(host);
+    expect(element<HTMLInputElement>('url').value).toBe('https://www.youtube.com/shorts/public');
+    expect(element('selection').hidden).toBe(true);
+  });
+  it('keeps the qualities loaded by Mostrar mais qualidades', async () => {
+    const host = environment(); host.state.media.items[0].formatsCursor = 'cursor-1';
+    host.state.formats = [{ optionId: 'mp42160', container: 'mp4', width: 3840, height: 2160, videoCodec: 'h264', audioCodec: 'aac', hasAudio: true, sizeEstimated: false }];
+    await mount(host); await analyze();
+    element<HTMLButtonElement>('more-formats').click(); await tick();
+    choose('quality', 'mp42160');
+    await reopen(host);
+    expect([...element<HTMLSelectElement>('quality').options].map(option => option.value)).toContain('mp42160');
+    expect(element<HTMLSelectElement>('quality').value).toBe('mp42160');
+  });
+});
+// The installer replaces the extension's files while Chrome keeps the old copy
+// running: a new panel would talk to the old worker, which knows neither
+// "Mostrar na pasta" nor how to keep a search across its own reload.
+describe('a panel newer than the running extension', () => {
+  it('reloads into the version on disk first, carrying what the last panel kept', async () => {
+    const host = environment(); let reloads = 0;
+    host.browser.runtime.reload = () => { reloads++; };
+    host.session['dwnl-desktop-draft-v1'] = { url: 'https://youtu.be/kept' };
+    await mount(host, async () => JSON.stringify({ manifest_version: 3, version: '0.9.0' }));
+    for (let i = 0; i < 300 && reloads === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    expect(element('feedback').textContent).toBe('O Dwnl foi atualizado. Abra o painel de novo para usar a nova versão.');
+    expect(element<HTMLButtonElement>('analyze').disabled).toBe(true);
+    expect(host.requests).toHaveLength(0);
+    expect(reloads).toBe(1);
+    expect(host.storage['dwnl-desktop-carry-v1']).toMatchObject({ values: { 'dwnl-desktop-draft-v1': { url: 'https://youtu.be/kept' } } });
+    expect(host.storage.reloadedForVersion).toBe('0.2.0->0.9.0');
+  });
+  it('works as usual when the files on disk are the running version', async () => {
+    const host = environment(); let reloads = 0;
+    host.browser.runtime.reload = () => { reloads++; };
+    await mount(host, async () => JSON.stringify({ manifest_version: 3, version: '0.2.0' }));
+    for (let i = 0; i < 200 && element('status').textContent !== 'App conectado · pronto'; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    expect(element('status').textContent).toBe('App conectado · pronto');
+    expect(reloads).toBe(0);
   });
 });

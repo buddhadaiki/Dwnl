@@ -11,7 +11,11 @@ export interface BrowserAPI {
     onConnect: ListenerEvent<(port: BrowserPort) => void>;
   };
   tabs: { query(query: { active: true; currentWindow: true }): Promise<{ url?: string }[]> };
-  storage: { local: { get(key: string): Promise<Record<string, unknown>>; set(values: Record<string, unknown>): Promise<void> } };
+  storage: {
+    local: { get(key: string): Promise<Record<string, unknown>>; set(values: Record<string, unknown>): Promise<void> };
+    // In memory until Chrome closes; extension pages and the worker share it.
+    session?: { get(key: string): Promise<Record<string, unknown>>; set(values: Record<string, unknown>): Promise<void>; remove(key: string): Promise<void> };
+  };
   downloads?: { download(options: { url: string; filename: string; saveAs: true }): Promise<number> };
 }
 export function browserAPI(): BrowserAPI | undefined {

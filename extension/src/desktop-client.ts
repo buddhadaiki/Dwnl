@@ -1,17 +1,33 @@
-import type { BrowserPort } from './browser.js';
+import type { BrowserAPI, BrowserPort } from './browser.js';
 import { decodeMessage, decodeRequest, HOST_NAME, MAX_MESSAGE_BYTES, type Analysis, type Capabilities, type CompletedFile, type Dependency, type Destination, type ListFormatsResult, type Progress, type StartPayload, type VideoChoice } from './protocol.js';
 
 export const DESKTOP_PORT = 'dwnl-desktop-v2';
-export type DesktopMethod = 'snapshot' | 'analyze' | 'listFormats' | 'enqueue' | 'cancel' | 'continue' | 'chooseDestination' | 'openApp';
+// The worker keeps the outcome of the latest search here, so a panel that
+// closed while the app analyzed still finds it when reopened.
+export const SEARCH_KEY = 'dwnl-desktop-search-v1';
+// The panel keeps the link and video it showed here, so closing it loses nothing.
+export const DRAFT_KEY = 'dwnl-desktop-draft-v1';
+export type SearchOutcome = { id: string; url: string; analysis: Analysis; error?: never } | { id: string; url: string; error: { code: string; message: string }; analysis?: never };
+export function searchOutcome(value: unknown): SearchOutcome | undefined {
+  if (!object(value) || !validId(value.id) || typeof value.url !== 'string') return undefined;
+  if (object(value.error) && typeof value.error.code === 'string' && typeof value.error.message === 'string') return value as SearchOutcome;
+  try { desktopResponse({ version: 2, id: value.id, result: value.analysis }, 'analyze'); return value as SearchOutcome; } catch { return undefined; }
+}
+// The app keeps an analysis for 10 minutes; one with under a minute left is not
+// worth showing, since choosing a quality and sending it would race the expiry.
+export function analysisExpired(analysis: Analysis, now = Date.now()): boolean { return !(new Date(analysis.expiresAt).getTime() - now > 60000); }
+export type DesktopMethod = 'snapshot' | 'analyze' | 'listFormats' | 'enqueue' | 'cancel' | 'continue' | 'chooseDestination' | 'openApp' | 'openFolder';
 export type EnqueuePayload = StartPayload & { requestId: string };
 export interface DesktopTask { id: string; requestId: string; url: string; title: string; mode: 'video' | 'mp3'; bitrateKbps?: number; state: string; createdAt: string; error?: string; progress?: Progress; completedFile?: CompletedFile }
 export interface DesktopSnapshot { version: string; readiness: 'preparing' | 'ready' | 'degraded'; capabilities: Capabilities; dependencies: Dependency[]; destination: Destination; paused: boolean; tasks: DesktopTask[]; error?: string }
-export interface DesktopPayloads { snapshot: Record<string, never>; analyze: { url: string }; listFormats: { analysisId: string; itemId: string; cursor?: string }; enqueue: EnqueuePayload; cancel: { id: string }; continue: Record<string, never>; chooseDestination: Record<string, never>; openApp: Record<string, never> }
-export interface DesktopResults { snapshot: DesktopSnapshot; analyze: Analysis; listFormats: ListFormatsResult; enqueue: DesktopTask; cancel: unknown; continue: unknown; chooseDestination: Destination & { canceled?: boolean }; openApp: unknown }
+export interface DesktopPayloads { snapshot: Record<string, never>; analyze: { url: string }; listFormats: { analysisId: string; itemId: string; cursor?: string }; enqueue: EnqueuePayload; cancel: { id: string }; continue: Record<string, never>; chooseDestination: Record<string, never>; openApp: Record<string, never>; openFolder: { id: string } }
+export interface DesktopResults { snapshot: DesktopSnapshot; analyze: Analysis; listFormats: ListFormatsResult; enqueue: DesktopTask; cancel: unknown; continue: unknown; chooseDestination: Destination & { canceled?: boolean }; openApp: unknown; openFolder: unknown }
 export interface DesktopRequest { version: 2; id: string; method: DesktopMethod; payload: DesktopPayloads[DesktopMethod] }
 export interface DesktopResponse { version: 2; id: string; result?: unknown; error?: { code: string; message: string } }
 export class DesktopError extends Error { constructor(public readonly code: string, message: string) { super(message); this.name = 'DesktopError'; } }
-const methods: DesktopMethod[] = ['snapshot', 'analyze', 'listFormats', 'enqueue', 'cancel', 'continue', 'chooseDestination', 'openApp'];
+// Codes for a connection that failed, as opposed to an answer from the app.
+export const TRANSPORT_ERRORS: readonly string[] = ['TIMEOUT', 'DISCONNECTED', 'MISSING_HOST', 'APP_UNAVAILABLE', 'INVALID_MESSAGE', 'INCOMPATIBLE_PROTOCOL'];
+const methods: DesktopMethod[] = ['snapshot', 'analyze', 'listFormats', 'enqueue', 'cancel', 'continue', 'chooseDestination', 'openApp', 'openFolder'];
 const validId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(v);
 const object = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 function assert(ok: unknown): asserts ok { if (!ok) throw new DesktopError('INVALID_MESSAGE', 'Resposta inválida do aplicativo. Reconecte para tentar novamente.'); }
@@ -25,7 +41,7 @@ export function desktopRequest(value: unknown): DesktopRequest {
     assert(validId(payload.requestId));
     const { requestId: _, ...selection } = payload;
     decodeRequest({ protocolVersion: 1, requestId: value.id, hostSessionId: 'desktop', operation: 'start', payload: selection });
-  } else if (method === 'cancel') assert(Object.keys(payload).length === 1 && validId(payload.id));
+  } else if (method === 'cancel' || method === 'openFolder') assert(Object.keys(payload).length === 1 && validId(payload.id));
   else assert(Object.keys(payload).length === 0);
   return value as unknown as DesktopRequest;
 }
@@ -113,6 +129,50 @@ export class DesktopClient {
     for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(error); }
     this.pending.clear();
   }
+}
+// The app keeps its searches in memory only, so one from before it restarted is
+// gone. Asking for its formats is cheap and tells; a lost connection tells nothing.
+export async function forgottenByApp(client: DesktopClient, analysis: Analysis, itemId?: string): Promise<boolean> {
+  const item = analysis.items.find(candidate => candidate.itemId === itemId) ?? analysis.items[0];
+  if (!item) return false;
+  try { await client.request('listFormats', { analysisId: analysis.analysisId, itemId: item.itemId }); return false; }
+  catch (error) { return error instanceof DesktopError && !TRANSPORT_ERRORS.includes(error.code); }
+}
+// Chrome empties session storage whenever the extension reloads, as it does
+// after an update: what the panel kept rides along in local storage and comes
+// back when the new copy starts.
+const CARRY_KEY = 'dwnl-desktop-carry-v1', CARRIED = [DRAFT_KEY, SEARCH_KEY];
+// Longer than an analysis lives in the app (10 minutes): an older copy holds only a link.
+const CARRY_MS = 15 * 60 * 1000;
+export async function carrySession(browser: BrowserAPI): Promise<void> {
+  const session = browser.storage.session;
+  if (!session) return;
+  try {
+    const values: Record<string, unknown> = {};
+    for (const key of CARRIED) Object.assign(values, await session.get(key));
+    if (Object.keys(values).length) await browser.storage.local.set({ [CARRY_KEY]: { at: Date.now(), values } });
+  } catch { /* Not carried: the next panel starts empty. */ }
+}
+// For a reload that did not happen: the copy must not outlive the moment it was for.
+export async function dropCarried(browser: BrowserAPI): Promise<void> {
+  try { await browser.storage.local.set({ [CARRY_KEY]: null }); } catch { /* The next carry replaces it. */ }
+}
+export async function restoreCarried(browser: BrowserAPI): Promise<void> {
+  const session = browser.storage.session;
+  if (!session) return;
+  try {
+    const stash = (await browser.storage.local.get(CARRY_KEY))[CARRY_KEY];
+    if (stash === undefined || stash === null) return;
+    await browser.storage.local.set({ [CARRY_KEY]: null });
+    const { at, values } = stash as { at?: unknown; values?: unknown };
+    // A copy that started much later, as in another browser session, starts empty.
+    const age = typeof at === 'number' ? Date.now() - at : NaN;
+    if (!(age >= 0 && age < CARRY_MS) || typeof values !== 'object' || values === null) return;
+    for (const key of CARRIED) {
+      // What a panel kept since the restart is newer than the carried copy.
+      if (Object.hasOwn(values, key) && !Object.hasOwn(await session.get(key), key)) await session.set({ [key]: (values as Record<string, unknown>)[key] });
+    }
+  } catch { /* Nothing carried back. */ }
 }
 export function nativeDesktopClient(connectNative: (name: string) => BrowserPort, lastError: () => string | undefined): DesktopClient { return new DesktopClient(() => connectNative(HOST_NAME), lastError); }
 export function videoResolution(choice: VideoChoice): number | undefined { return choice.width && choice.height ? Math.min(choice.width, choice.height) : choice.height; }
