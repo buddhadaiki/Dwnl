@@ -92,7 +92,7 @@ export class DesktopClient {
         // Refused here, the request never left the panel: the connection is
         // fine and the person can fix what they asked for.
         if (!(error instanceof ProtocolDecodeError)) throw error;
-        throw new DesktopError('INVALID_SELECTION', method === 'analyze' ? 'Este link não é de um site suportado. Cole um link https do YouTube, TikTok, Instagram ou X.' : 'A opção escolhida não está mais disponível. Analise o link novamente.');
+        throw new DesktopError('INVALID_SELECTION', method === 'analyze' ? 'O Dwnl não aceita este link. Cole o link https do YouTube, TikTok, Instagram ou X como aparece na barra de endereços.' : 'A opção escolhida não está mais disponível. Analise o link novamente.');
       }
       const signature = JSON.stringify(request);
       const previous = this.pending.get(id);

@@ -74,7 +74,7 @@ describe('desktop transport boundaries', () => {
   });
   it('rejects an unsupported link before connecting, as an error the person can fix', async () => {
     const connect = vi.fn(), client = new DesktopClient(connect);
-    await expect(client.request('analyze', { url: 'https://vimeo.com/123' })).rejects.toMatchObject({ name: 'DesktopError', code: 'INVALID_SELECTION', message: 'Este link não é de um site suportado. Cole um link https do YouTube, TikTok, Instagram ou X.' });
+    await expect(client.request('analyze', { url: 'https://vimeo.com/123' })).rejects.toMatchObject({ name: 'DesktopError', code: 'INVALID_SELECTION', message: 'O Dwnl não aceita este link. Cole o link https do YouTube, TikTok, Instagram ou X como aparece na barra de endereços.' });
     expect(connect).not.toHaveBeenCalled();
   });
   it('validates exact selections and supported origins before IPC', () => {
