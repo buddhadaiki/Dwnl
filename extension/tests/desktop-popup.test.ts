@@ -49,6 +49,19 @@ describe('desktop quick panel', () => {
     expect(element<HTMLButtonElement>('enqueue').disabled).toBe(false);
     expect(mp3().disabled).toBe(false);
   });
+  // Regression: a link the panel refuses to send was shown as "Aplicativo desconectado".
+  it.each(['https://vimeo.com/123', 'http://www.youtube.com/watch?v=public', 'https://www.youtube.com:8443/watch?v=public', 'https://user@www.youtube.com/watch?v=public'])('explains an unsupported link and stays connected: %s', async link => {
+    const host = await mount(), snapshots = () => host.requests.filter(request => request.method === 'snapshot').length, before = snapshots();
+    element<HTMLInputElement>('url').value = link; element('analyze-form').dispatchEvent(new Event('submit', { cancelable: true })); await tick(); await tick();
+    expect(element('feedback').textContent).toBe('Este link não é de um site suportado. Cole um link https do YouTube, TikTok, Instagram ou X.');
+    expect(element('feedback').dataset.error).toBe('true');
+    expect(host.requests.some(request => request.method === 'analyze')).toBe(false);
+    expect(element('status').dataset.state).toBe('ready');
+    expect(element('reconnect').hidden).toBe(true);
+    expect(element<HTMLButtonElement>('analyze').disabled).toBe(false);
+    // The panel keeps following the app instead of waiting for Reconectar.
+    expect(snapshots()).toBeGreaterThan(before);
+  });
   it('offers MP3 128/192/320 and never silently changes selected bitrate', async () => {
     const host = await mount(); await analyze();
     element<HTMLSelectElement>('mode').value = 'mp3'; element('mode').dispatchEvent(new Event('change'));

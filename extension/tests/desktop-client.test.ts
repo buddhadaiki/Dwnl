@@ -72,6 +72,11 @@ describe('desktop transport boundaries', () => {
     await vi.advanceTimersByTimeAsync(90001); expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(29999); expect(await result).toMatchObject({ code: 'TIMEOUT' });
   });
+  it('rejects an unsupported link before connecting, as an error the person can fix', async () => {
+    const connect = vi.fn(), client = new DesktopClient(connect);
+    await expect(client.request('analyze', { url: 'https://vimeo.com/123' })).rejects.toMatchObject({ name: 'DesktopError', code: 'INVALID_SELECTION', message: 'Este link não é de um site suportado. Cole um link https do YouTube, TikTok, Instagram ou X.' });
+    expect(connect).not.toHaveBeenCalled();
+  });
   it('validates exact selections and supported origins before IPC', () => {
     expect(() => desktopRequest({ version: 2, id: 'id', method: 'analyze', payload: { url: 'http://localhost:8080' } })).toThrow();
     expect(() => desktopRequest({ version: 2, id: 'id', method: 'enqueue', payload: { requestId: 'one', analysisId: 'a', itemId: 'i', mode: 'mp3', bitrateKbps: 256, destinationId: 'd' } })).toThrow();
