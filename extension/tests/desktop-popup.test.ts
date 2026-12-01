@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DesktopTask } from '../src/desktop-client.js';
+import { DRAFT_KEY, type DesktopTask } from '../src/desktop-client.js';
 import { mountDesktopPopup } from '../src/desktop-popup.js';
 import { environment } from './desktop-fixtures.js';
 const html = readFileSync('extension/desktop-popup.html', 'utf8');
@@ -15,6 +15,8 @@ async function analyze() { element<HTMLInputElement>('url').value = 'https://www
 async function reopen(host: ReturnType<typeof environment>) { cleanup.pop()!(); document.body.innerHTML = ''; return mount(host); }
 const choose = (id: string, value: string) => { element<HTMLSelectElement>(id).value = value; element(id).dispatchEvent(new Event('change')); };
 const searches = (host: ReturnType<typeof environment>) => host.requests.filter(request => request.method === 'analyze');
+// The app sends 100 qualities per page; Mostrar mais qualidades adds the next one.
+const qualities = (from: number, count: number) => Array.from({ length: count }, (_, n) => ({ optionId: 'option' + (from + n), container: 'mp4' as const, width: 640, height: 360, videoCodec: 'h264', audioCodec: 'aac', hasAudio: true, sizeEstimated: false }));
 const completed = (n: number, overrides: Partial<DesktopTask> = {}): DesktopTask => ({ id: 'done-' + n, requestId: 'request-' + n, url: '', title: 'Concluído ' + n, mode: 'video', state: 'completed', createdAt: new Date(Date.UTC(2026, 10, n)).toISOString(), ...overrides });
 const recentTitles = () => [...element('recent').querySelectorAll('li')].map(row => row.querySelector('.recent-title')!.textContent);
 const folderButtons = () => [...element('recent').querySelectorAll<HTMLButtonElement>('button')];
@@ -328,6 +330,23 @@ describe('a search survives the panel closing', () => {
     await reopen(host);
     expect([...element<HTMLSelectElement>('quality').options].map(option => option.value)).toContain('mp42160');
     expect(element<HTMLSelectElement>('quality').value).toBe('mp42160');
+  });
+  it('keeps a video with more qualities than the app sends at once', async () => {
+    const host = environment(); host.state.media.items[0].videoChoices = qualities(0, 100); host.state.media.items[0].formatsCursor = 'cursor-1'; host.state.formats = qualities(100, 1);
+    await mount(host); await analyze();
+    element<HTMLButtonElement>('more-formats').click(); await tick();
+    choose('quality', 'option100');
+    await reopen(host);
+    expect(element('selection').hidden).toBe(false);
+    expect(element<HTMLSelectElement>('quality').value).toBe('option100');
+    expect(searches(host)).toHaveLength(1);
+  });
+  it.each([['a malformed quality', { container: 'avi' }], ['a quality already on the first page', { optionId: 'option0' }]])('keeps only the link when a later page of the kept video holds %s', async (_, change) => {
+    const host = environment(), media = host.state.media; host.state.analyses.add(media.analysisId);
+    host.session[DRAFT_KEY] = { url: 'https://youtu.be/kept', analysis: { ...media, items: [{ ...media.items[0], videoChoices: [...qualities(0, 100), { ...qualities(100, 1)[0], ...change }] }] }, itemId: 'item-a', mode: 'video', quality: 'option99' };
+    await mount(host);
+    expect(element<HTMLInputElement>('url').value).toBe('https://youtu.be/kept');
+    expect(element('selection').hidden).toBe(true);
   });
 });
 // The installer replaces the extension's files while Chrome keeps the old copy
