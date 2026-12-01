@@ -55,7 +55,7 @@ describe('desktop quick panel', () => {
   it.each(['https://vimeo.com/123', 'http://www.youtube.com/watch?v=public', 'https://www.youtube.com:8443/watch?v=public', 'https://user@www.youtube.com/watch?v=public'])('explains an unsupported link and stays connected: %s', async link => {
     const host = await mount(), snapshots = () => host.requests.filter(request => request.method === 'snapshot').length, before = snapshots();
     element<HTMLInputElement>('url').value = link; element('analyze-form').dispatchEvent(new Event('submit', { cancelable: true })); await tick(); await tick();
-    expect(element('feedback').textContent).toBe('Este link não é de um site suportado. Cole um link https do YouTube, TikTok, Instagram ou X.');
+    expect(element('feedback').textContent).toBe('O Dwnl não aceita este link. Cole o link https do YouTube, TikTok, Instagram ou X como aparece na barra de endereços.');
     expect(element('feedback').dataset.error).toBe('true');
     expect(host.requests.some(request => request.method === 'analyze')).toBe(false);
     expect(element('status').dataset.state).toBe('ready');
