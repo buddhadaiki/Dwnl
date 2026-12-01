@@ -6,12 +6,26 @@ import { qualityName, sizeName } from './quality.js';
 
 const PENDING_KEY = 'dwnl-pending-enqueue-v2';
 interface Draft { url: string; searchId?: string; analysis?: Analysis; itemId?: string; mode?: 'video' | 'mp3'; quality?: string }
+// One answer from the app lists at most 100 qualities per video; Mostrar mais
+// qualidades adds the next pages to the kept search, so check it page by page.
+const QUALITY_PAGE = 100;
+function keptAnalysis(value: unknown): boolean {
+  try {
+    const kept = value as Analysis;
+    desktopResponse({ version: 2, id: 'kept', result: { ...kept, items: kept.items.map(item => ({ ...item, videoChoices: item.videoChoices.slice(0, QUALITY_PAGE) })) } }, 'analyze');
+    for (const item of kept.items) {
+      if (new Set(item.videoChoices.map(choice => choice.optionId)).size !== item.videoChoices.length) return false;
+      for (let start = QUALITY_PAGE; start < item.videoChoices.length; start += QUALITY_PAGE) desktopResponse({ version: 2, id: 'kept', result: { analysisId: kept.analysisId, itemId: item.itemId, choices: item.videoChoices.slice(start, start + QUALITY_PAGE), omittedMetadata: false } }, 'listFormats');
+    }
+    return true;
+  } catch { return false; }
+}
 function draft(value: unknown): Draft | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const { url, searchId, analysis, itemId, mode, quality } = value as Record<string, unknown>;
   if (typeof url !== 'string' || url.length > 8192) return undefined;
   if (searchId !== undefined && (typeof searchId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(searchId))) return undefined;
-  if (analysis !== undefined) { try { desktopResponse({ version: 2, id: 'kept', result: analysis }, 'analyze'); } catch { return { url }; } }
+  if (analysis !== undefined && !keptAnalysis(analysis)) return { url };
   return { url, ...(typeof searchId === 'string' ? { searchId } : {}), ...(analysis !== undefined ? { analysis: analysis as Analysis, ...(typeof itemId === 'string' ? { itemId } : {}), ...(mode === 'video' || mode === 'mp3' ? { mode } : {}), ...(typeof quality === 'string' ? { quality } : {}) } : {}) };
 }
 const RECENT_LIMIT = 3;
