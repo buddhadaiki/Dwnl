@@ -77,6 +77,12 @@ describe('desktop transport boundaries', () => {
     await expect(client.request('analyze', { url: 'https://vimeo.com/123' })).rejects.toMatchObject({ name: 'DesktopError', code: 'INVALID_SELECTION', message: 'O Dwnl não aceita este link. Cole o link https do YouTube, TikTok, Instagram ou X como aparece na barra de endereços.' });
     expect(connect).not.toHaveBeenCalled();
   });
+  // Regression: a link past the 512 KiB message limit (a data: tab through Usar aba) read as an invalid answer from the app.
+  it('rejects a link too long to send before connecting, as an error the person can fix', async () => {
+    const connect = vi.fn(), client = new DesktopClient(connect);
+    await expect(client.request('analyze', { url: 'https://www.youtube.com/watch?v=' + 'a'.repeat(600 * 1024) })).rejects.toMatchObject({ name: 'DesktopError', code: 'INVALID_SELECTION', message: 'O Dwnl não aceita este link. Cole o link https do YouTube, TikTok, Instagram ou X como aparece na barra de endereços.' });
+    expect(connect).not.toHaveBeenCalled();
+  });
   it('validates exact selections and supported origins before IPC', () => {
     expect(() => desktopRequest({ version: 2, id: 'id', method: 'analyze', payload: { url: 'http://localhost:8080' } })).toThrow();
     expect(() => desktopRequest({ version: 2, id: 'id', method: 'enqueue', payload: { requestId: 'one', analysisId: 'a', itemId: 'i', mode: 'mp3', bitrateKbps: 256, destinationId: 'd' } })).toThrow();

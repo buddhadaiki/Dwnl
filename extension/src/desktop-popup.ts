@@ -137,10 +137,21 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI, readManife
     if (!(error instanceof DesktopError) || TRANSPORT_ERRORS.includes(error.code)) { connected = false; renderSnapshot(); }
     feedback(error instanceof Error ? error.message : 'Não foi possível concluir a ação.', true);
   };
+  // Once the app has answered for a send, a browser that cannot forget the saved
+  // intent is no lost app. Each snapshot tries again while that copy is still the
+  // one saved and no newer send is under way; one left behind makes the next panel
+  // ask again under the same requestId, which the app never queues twice.
+  let unforgotten: string | undefined;
+  async function forgetPending(requestId: string): Promise<void> { try { await browser.storage.local.set({ [PENDING_KEY]: null }); unforgotten = undefined; } catch { unforgotten = requestId; } }
+  async function forgetAgain(stale: string): Promise<void> {
+    try { if (((await browser.storage.local.get(PENDING_KEY))[PENDING_KEY] as { requestId?: unknown } | null | undefined)?.requestId !== stale) { unforgotten = undefined; return; } } catch { return; }
+    // Checked again after the read: the write below goes out at once.
+    if (!pending && !busy && unforgotten === stale) await forgetPending(stale);
+  }
   async function refresh(): Promise<void> {
     if (refreshing || stopped || busy) return;
     refreshing = true;
-    try { snapshot = await client.request('snapshot', {}); connected = true; if (pending && snapshot.tasks.some(task => task.requestId === pending!.requestId)) { await browser.storage.local.set({ [PENDING_KEY]: null }); pending = undefined; feedback('Envio anterior confirmado na fila do app.'); } renderSnapshot(); }
+    try { snapshot = await client.request('snapshot', {}); connected = true; if (unforgotten && !pending && !busy) await forgetAgain(unforgotten); if (pending && snapshot.tasks.some(task => task.requestId === pending!.requestId)) { await forgetPending(pending.requestId); pending = undefined; feedback('Envio anterior confirmado na fila do app.'); } renderSnapshot(); }
     catch (error) { fail(error); }
     finally { refreshing = false; }
   }
@@ -151,17 +162,18 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI, readManife
   }
   async function sendPending(): Promise<void> {
     if (!pending) return;
+    const { requestId } = pending;
     try {
       const task = await client.request('enqueue', pending);
-      await browser.storage.local.set({ [PENDING_KEY]: null });
+      await forgetPending(requestId);
       pending = undefined;
       feedback('Adicionado à fila: ' + task.title + '. O app cuida do download.');
     } catch (error) {
       if (error instanceof DesktopError && ['APP_ERROR', 'ANALYSIS_EXPIRED', 'INVALID_SELECTION', 'DESTINATION_ERROR', 'REQUEST_CONFLICT', 'DEPENDENCY_UNAVAILABLE', 'BUSY'].includes(error.code)) {
         // Reconcile with the source of truth before allowing a fresh intent.
         const confirmed = await client.request('snapshot', {});
-        const accepted = confirmed.tasks.some(task => task.requestId === pending!.requestId);
-        await browser.storage.local.set({ [PENDING_KEY]: null }); pending = undefined;
+        const accepted = confirmed.tasks.some(task => task.requestId === requestId);
+        await forgetPending(requestId); pending = undefined;
         if (accepted) { feedback('Envio confirmado na fila do app.'); return; }
         // Refused: a reopened panel keeps the link, and searches again since the app may have dropped this search.
         if (analysis) keep({ url: url.value });
@@ -199,7 +211,14 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI, readManife
   // The field takes the link exactly as sent, so the kept draft and the worker's
   // search name the same link (Chrome leaves a pasted non-breaking space in it).
   on('analyze-form', 'submit', event => { event.preventDefault(); url.value = url.value.trim(); void action(() => search(url.value)); });
-  on('current-tab', 'click', () => { void action(async () => { const [tab] = await browser.tabs.query({ active: true, currentWindow: true }); if (!tab?.url) throw new Error('Não foi possível ler esta aba. Cole o link do vídeo.'); url.value = tab.url; forgetSearch(); keepCurrent(); }); });
+  // A failure of the panel's own (reading the tab, saving the intent) says so and
+  // leaves the connection alone: fail() reads any other error as a lost app.
+  on('current-tab', 'click', () => { void action(async () => {
+    let tab: { url?: string } | undefined;
+    try { [tab] = await browser.tabs.query({ active: true, currentWindow: true }); } catch { tab = undefined; }
+    if (!tab?.url) { feedback('Não foi possível ler esta aba. Cole o link do vídeo.', true); return; }
+    url.value = tab.url; forgetSearch(); keepCurrent();
+  }); });
   on('url', 'input', () => { forgetSearch(); keepCurrent(); controls(); });
   on('item', 'change', () => { renderQuality(); keepCurrent(); });
   on('mode', 'change', () => { renderQuality(); keepCurrent(); });
@@ -218,7 +237,9 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI, readManife
     const common = { requestId: crypto.randomUUID(), analysisId: analysis.analysisId, itemId: item.itemId, destinationId: snapshot.destination.destinationId };
     const payload: EnqueuePayload = mode.value === 'mp3' ? { ...common, mode: 'mp3', bitrateKbps: Number(quality.value) as MP3Bitrate } : { ...common, mode: 'video', videoOptionId: quality.value };
     // Persist the exact user intent before IPC; a lost acknowledgment must reuse it.
-    await browser.storage.local.set({ [PENDING_KEY]: payload }); pending = payload;
+    try { await browser.storage.local.set({ [PENDING_KEY]: payload }); }
+    catch { feedback('Não foi possível guardar o pedido no navegador, e nada foi enviado. Tente de novo.', true); return; }
+    pending = payload;
     // From here the pending send stands for this video: a reopened panel must
     // not offer it again, or confirming the send and adding it anew would queue it twice.
     keep(null);
@@ -307,8 +328,18 @@ export function mountDesktopPopup(doc: Document, browser: BrowserAPI, readManife
     finally { busy = false; controls(); }
     if (stopped) return;
     // A pending send stands for the kept video; offering it too could queue it twice.
-    if (pending) { keep(null); restorable = false; }
+    // One the app already lists is a copy the last panel could not forget, which
+    // stayed usable: what it kept since is newer and comes back, unless it is the
+    // sent video itself, kept because the send could not drop its draft.
+    const sent = pending;
+    if (sent) restorable = false;
     await refresh();
+    if (pending) keep(null);
+    else if (sent) {
+      let kept: Draft | undefined;
+      try { kept = draft((await browser.storage.session?.get(DRAFT_KEY))?.[DRAFT_KEY]); } catch { kept = undefined; }
+      if (kept?.analysis?.analysisId === sent.analysisId) keep(null); else restorable = true;
+    }
     // After the first snapshot, so a kept MP3 choice meets the app's capabilities.
     await restore();
     // Preparing takes seconds at most; following it closely unlocks
