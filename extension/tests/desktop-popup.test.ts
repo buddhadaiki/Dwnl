@@ -64,6 +64,18 @@ describe('desktop quick panel', () => {
     // The panel keeps following the app instead of waiting for Reconectar.
     expect(snapshots()).toBeGreaterThan(before);
   });
+  // Regression: a tab the panel could not read was shown as "Aplicativo desconectado".
+  it.each([['a tab without a link', async () => [{}]], ['no active tab', async () => []], ['a failed read', async () => { throw new Error('No current window'); }], ['a read that throws at once', () => { throw new Error('No current window'); }]])('explains %s on Usar aba and stays connected', async (_, query) => {
+    const host = environment(); host.browser.tabs = { query }; await mount(host);
+    const snapshots = () => host.requests.filter(request => request.method === 'snapshot').length, before = snapshots();
+    element<HTMLButtonElement>('current-tab').click(); await tick(); await tick();
+    expect(element('feedback').textContent).toBe('Não foi possível ler esta aba. Cole o link do vídeo.');
+    expect(element('feedback').dataset.error).toBe('true');
+    expect(element('status').dataset.state).toBe('ready');
+    expect(element('reconnect').hidden).toBe(true);
+    expect(element<HTMLButtonElement>('analyze').disabled).toBe(false);
+    expect(snapshots()).toBeGreaterThan(before);
+  });
   it('offers MP3 128/192/320 and never silently changes selected bitrate', async () => {
     const host = await mount(); await analyze();
     element<HTMLSelectElement>('mode').value = 'mp3'; element('mode').dispatchEvent(new Event('change'));
@@ -91,10 +103,84 @@ describe('desktop quick panel', () => {
     await mount(host); expect(host.storage['dwnl-pending-enqueue-v2']).toBeNull();
     expect(host.requests.some(request => request.method === 'enqueue')).toBe(false); expect(element('feedback').textContent).toContain('confirmado');
   });
-  it('does not send enqueue if saving the intent fails', async () => {
-    const host = await mount(); await analyze(); host.state.storageError = true;
-    element<HTMLButtonElement>('enqueue').click(); await tick();
+  // Regression: a browser that could not forget a send the app had confirmed left the panel "desconectado", even after Reconectar.
+  it('confirms an accepted pending intent even when the browser cannot forget it', async () => {
+    const host = environment(); host.state.storageError = true;
+    host.storage['dwnl-pending-enqueue-v2'] = { requestId: 'intent', analysisId: 'a', itemId: 'i', mode: 'mp3', bitrateKbps: 192, destinationId: 'destination-a' };
+    host.snapshot.tasks.push({ id: 'job', requestId: 'intent', url: 'https://youtu.be/public', title: 'Video', mode: 'mp3', state: 'queued', createdAt: new Date().toISOString() });
+    await mount(host);
+    expect(element('feedback').textContent).toBe('Envio anterior confirmado na fila do app.');
+    expect(element('status').dataset.state).toBe('ready');
+    expect(element('retry-enqueue').hidden).toBe(true);
     expect(host.requests.some(request => request.method === 'enqueue')).toBe(false);
+  });
+  it.each([['accepts', '', 'Adicionado à fila: Um vídeo público. O app cuida do download.'], ['refuses', 'APP_ERROR', 'Falha de teste']])('shows what the app said when it %s a send the browser then cannot forget', async (_, enqueueError, message) => {
+    const host = await mount(); await analyze(); host.state.enqueueError = enqueueError;
+    const save = host.browser.storage.local.set;
+    host.browser.storage.local.set = async values => { if (Object.values(values).includes(null)) throw new Error('IO error: disk full'); return save(values); };
+    element<HTMLButtonElement>('enqueue').click(); await tick(); await tick();
+    expect(element('feedback').textContent).toBe(message);
+    expect(element('status').dataset.state).toBe('ready');
+    expect(element('reconnect').hidden).toBe(true);
+    expect(element('retry-enqueue').hidden).toBe(true);
+  });
+  it.each([['accepts', ''], ['refuses', 'APP_ERROR']])('forgets a send the app %s once the browser can write again', async (_, enqueueError) => {
+    const host = await mount(); await analyze(); host.state.enqueueError = enqueueError;
+    const save = host.browser.storage.local.set; let failed = 0;
+    host.browser.storage.local.set = async values => { if (Object.values(values).includes(null) && !failed) { failed++; throw new Error('IO error: busy'); } return save(values); };
+    element<HTMLButtonElement>('enqueue').click(); await tick(); await tick();
+    expect(failed).toBe(1);
+    expect(host.storage['dwnl-pending-enqueue-v2']).toBeNull();
+  });
+  it('leaves alone a send saved since, when it tries again to forget one', async () => {
+    const host = await mount(); await analyze();
+    const save = host.browser.storage.local.set; let failing = true;
+    host.browser.storage.local.set = async values => { if (failing && Object.values(values).includes(null)) throw new Error('IO error: busy'); return save(values); };
+    element<HTMLButtonElement>('enqueue').click(); await tick(); await tick();
+    // Another panel (desktop-popup.html open in a tab) saves its own send meanwhile.
+    const other = { requestId: 'other-panel', analysisId: 'analysis-a', itemId: 'item-a', mode: 'mp3', bitrateKbps: 192, destinationId: 'destination-a' };
+    host.storage['dwnl-pending-enqueue-v2'] = other; failing = false;
+    element<HTMLButtonElement>('continue').click(); await tick(); await tick();
+    expect(host.storage['dwnl-pending-enqueue-v2']).toEqual(other);
+  });
+  it('never offers again a sent video whose draft the browser could not drop', async () => {
+    const host = await mount(); await analyze();
+    const session = host.browser.storage.session!, remove = session.remove;
+    session.remove = async () => { throw new Error('busy'); };
+    // The panel closes before the app's answer arrives; the app queued it anyway.
+    host.state.defer = 'enqueue'; element<HTMLButtonElement>('enqueue').click(); await tick();
+    const sent = host.storage['dwnl-pending-enqueue-v2'] as { requestId: string };
+    host.snapshot.tasks.push({ id: 'job-sent', requestId: sent.requestId, url: host.state.media.sourceUrl, title: 'Um vídeo público', mode: 'video', state: 'queued', createdAt: new Date().toISOString() });
+    session.remove = remove; host.state.defer = '';
+    await reopen(host);
+    expect(element('selection').hidden).toBe(true);
+    expect(element('feedback').textContent).toBe('Envio anterior confirmado na fila do app.');
+    expect(host.session['dwnl-desktop-draft-v1']).toBeUndefined();
+  });
+  // The panel stays usable after such a send, so the next one may hold a newer search.
+  it('keeps a newer search when the last panel could not forget a send the app had queued', async () => {
+    const host = await mount(); await analyze();
+    const save = host.browser.storage.local.set; let failing = true;
+    host.browser.storage.local.set = async values => { if (failing && Object.values(values).includes(null)) throw new Error('IO error: busy'); return save(values); };
+    element<HTMLButtonElement>('enqueue').click(); await tick(); await tick();
+    // Like the app, every search gets its own analysisId.
+    host.state.media = { ...host.state.media, analysisId: 'analysis-b' };
+    element<HTMLInputElement>('url').value = 'https://youtu.be/second'; element('analyze-form').dispatchEvent(new Event('submit', { cancelable: true })); await tick();
+    expect(host.storage['dwnl-pending-enqueue-v2']).not.toBeNull();
+    failing = false; await reopen(host);
+    expect(element<HTMLInputElement>('url').value).toBe('https://youtu.be/second');
+    expect(element('selection').hidden).toBe(false);
+    expect(element('retry-enqueue').hidden).toBe(true);
+    expect(host.storage['dwnl-pending-enqueue-v2']).toBeNull();
+  });
+  it('does not send enqueue if saving the intent fails, and says so while staying connected', async () => {
+    const host = await mount(); await analyze(); host.state.storageError = true;
+    element<HTMLButtonElement>('enqueue').click(); await tick(); await tick();
+    expect(host.requests.some(request => request.method === 'enqueue')).toBe(false);
+    expect(element('feedback').textContent).toBe('Não foi possível guardar o pedido no navegador, e nada foi enviado. Tente de novo.');
+    expect(element('status').dataset.state).toBe('ready');
+    expect(element('reconnect').hidden).toBe(true);
+    expect(element<HTMLButtonElement>('enqueue').disabled).toBe(false);
   });
   it('allows reanalysis after a definitive rejection and confirms no task was accepted', async () => {
     const host = await mount(); await analyze(); host.state.enqueueError = 'APP_ERROR';

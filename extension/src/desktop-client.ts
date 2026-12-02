@@ -90,8 +90,9 @@ export class DesktopClient {
       let request: DesktopRequest;
       try { request = desktopRequest({ version: 2, id, method, payload }); } catch (error) {
         // Refused here, the request never left the panel: the connection is
-        // fine and the person can fix what they asked for.
-        if (!(error instanceof ProtocolDecodeError)) throw error;
+        // fine and the person can fix what they asked for. That includes a
+        // request over the message size limit, which desktopRequest asserts.
+        if (!(error instanceof ProtocolDecodeError || error instanceof DesktopError)) throw error;
         throw new DesktopError('INVALID_SELECTION', method === 'analyze' ? 'O Dwnl não aceita este link. Cole o link https do YouTube, TikTok, Instagram ou X como aparece na barra de endereços.' : 'A opção escolhida não está mais disponível. Analise o link novamente.');
       }
       const signature = JSON.stringify(request);
