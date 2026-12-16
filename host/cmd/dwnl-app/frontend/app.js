@@ -1,4 +1,4 @@
-import {activeStates, terminalStates, stateLabels, recentLimit, defaultChoice, choiceLabel, bytes, clock, progressPercent, errorMessage, partitionTasks, newlyFinished, listLayout, appendChoices, isVideoURL, pollDelay, capability, showExtensionCard, extensionView, retryLabel, updateView, downloadInProgress} from './model.mjs';
+import {activeStates, terminalStates, stateLabels, recentLimit, defaultChoice, choiceLabel, choiceParts, bytes, clock, progressPercent, errorMessage, partitionTasks, newlyFinished, listLayout, appendChoices, isVideoURL, pollDelay, capability, showExtensionCard, extensionView, retryLabel, updateView, downloadInProgress, waitingLabel, dependencySummary} from './model.mjs';
 
 const $ = id => document.getElementById(id);
 const state = {snapshot:null, analysis:null, item:null, view:'queue', analyzing:false, enqueuing:false, loadingFormats:false, requestId:null, requestKey:null, failures:0, pollTimer:null, refreshing:false, selectionVersion:0, exiting:false, archiving:false, seen:null, toastTask:null, toastTimer:null, pastedWhileAnalyzing:false, analyzeWhenReady:false, retryMode:null, extensionDismissed:false, copyTimer:null, removeId:null, removing:false, renameId:null, renaming:false, layout:null, finishing:new Set(), transition:null, landing:null};
@@ -16,10 +16,11 @@ const icons = {
   play:'<path d="M8 5.8v12.4a.8.8 0 0 0 1.2.7l9.6-6.2a.8.8 0 0 0 0-1.4L9.2 5.1A.8.8 0 0 0 8 5.8z"/>',
   pencil:'<path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14 8 3 3"/>',
   close:'<path d="M7 7l10 10M17 7 7 17"/>',
+  retry:'<path d="M20 11a8 8 0 0 0-14.3-4.6L4 8.5M4 4v4.5h4.5"/><path d="M4 13a8 8 0 0 0 14.3 4.6L20 15.5M20 20v-4.5h-4.5"/>',
 };
 const icon = name => '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">' + icons[name] + '</svg>';
 
-// Layout changes play as view transitions: the page slides between tabs, rows
+// Layout changes play as view transitions: pages crossfade under the sidebar, rows
 // glide to their new place, arrivals fade in and departures fade out. Without
 // support, under reduced motion or while the window is hidden, they just happen.
 const transitionNames = new Map();
@@ -31,20 +32,19 @@ const still = () => typeof document.startViewTransition !== 'function' || docume
 // Dialogs sit under the transition layer, so moving rows would draw over one
 // that is open or still fading out.
 const dialogShown = () => [...document.querySelectorAll('dialog')].some(dialog => window.getComputedStyle(dialog).display !== 'none');
-function animate(kind, update, back = false) {
+function animate(kind, update) {
   // A list change never cuts a running transition short; it lands in its live view.
   if (still() || kind === 'list' && (state.transition || dialogShown())) { update(); return Promise.resolve(); }
   const root = document.documentElement;
-  root.classList.remove('vt-tabs', 'vt-list', 'vt-back');
+  root.classList.remove('vt-tabs', 'vt-list');
   root.classList.add('vt-' + kind);
-  root.classList.toggle('vt-back', back);
   const transition = document.startViewTransition(update);
   state.transition = transition;
   transition.ready.catch(() => {});
   const done = () => {
     if (state.transition !== transition) return;
     state.transition = null;
-    root.classList.remove('vt-tabs', 'vt-list', 'vt-back');
+    root.classList.remove('vt-tabs', 'vt-list');
   };
   transition.finished.then(done, done);
   return transition.updateCallbackDone;
@@ -79,19 +79,22 @@ function notice(id, value) {
 const mode = () => document.querySelector('input[name="mode"]:checked')?.value ?? 'video';
 function setMode(value) { $(value === 'mp3' ? 'mode-mp3' : 'mode-video').checked = true; }
 
-// Downloads is the left tab, so going back to it slides the page the other way.
+// The sidebar's pages are peers: the page crossfades and the indicator slides.
+const pages = [['nav-queue','queue','Downloads'],['nav-history','history','Histórico'],['nav-settings','settings','Configurações']];
 function showView(view) {
   if (view === state.view) { renderView(); return Promise.resolve(); }
-  return animate('tabs', () => { state.view = view; renderView(); }, view === 'queue');
+  return animate('tabs', () => { state.view = view; renderView(); });
 }
 function renderView() {
   const view = state.view;
-  for (const [id, name] of [['nav-queue','queue'],['nav-history','history']]) {
+  for (const [id, name, title] of pages) {
     $(id).classList.toggle('selected', view === name);
-    if (view === name) { $(id).setAttribute('aria-current','page'); $(id).append($('tab-indicator')); }
+    if (view === name) { $(id).setAttribute('aria-current','page'); $(id).append($('nav-indicator')); $('page-title').textContent = title; }
     else $(id).removeAttribute('aria-current');
   }
   $('composer').hidden = view !== 'queue';
+  $('transfers').hidden = view === 'settings';
+  $('settings-page').hidden = view !== 'settings';
   $('queue-hint').hidden = view !== 'queue';
   renderTasks();
   renderExtension();
@@ -101,7 +104,10 @@ function renderExtension() {
   const extension = state.snapshot?.extension;
   $('extension-card').hidden = state.view !== 'queue' || !showExtensionCard(state.snapshot, state.extensionDismissed);
   $('extension-setting').hidden = !extension;
+  $('nav-extension').hidden = !extension;
   if (!extension) return;
+  $('nav-extension').classList.toggle('connected', Boolean(extension.connected));
+  $('nav-extension').title = 'Extensão do Chrome: ' + (extension.connected ? 'conectada' : 'não conectada');
   // Long paths wrap after a separator, never inside a folder name; <wbr> adds no copied text.
   const folder = $('extension-folder');
   if (folder.dataset.path !== extension.folder) {
@@ -117,7 +123,6 @@ function renderExtension() {
 
 function openExtensionSteps() {
   notice('extension-error', null);
-  if ($('settings-dialog').open) $('settings-dialog').close();
   $('extension-dialog').showModal();
   schedulePoll();
 }
@@ -154,10 +159,14 @@ function renderReadiness() {
   const preparing = !snapshot || snapshot.readiness === 'preparing';
   const service = $('service-status');
   service.className = 'service-status ' + (state.failures ? 'failed' : ready ? 'ready' : '');
-  service.lastElementChild.textContent = state.failures ? 'Reconectando…' : ready ? 'Pronto' : preparing ? 'Preparando…' : 'Requer atenção';
-  $('version-label').textContent = snapshot?.version ? 'Dwnl ' + snapshot.version : 'Dwnl para Windows';
-  $('destination-label').textContent = snapshot?.destination?.label || 'Escolha uma pasta para salvar';
-  $('destination-label').title = snapshot?.destination?.label || '';
+  $('service-label').textContent = state.failures ? 'Reconectando…' : ready ? 'Pronto' : preparing ? 'Preparando…' : 'Requer atenção';
+  service.title = $('service-label').textContent;
+  $('nav-version').textContent = snapshot?.version ? 'Dwnl ' + snapshot.version : '';
+  $('version-label').textContent = snapshot?.version ? 'Dwnl ' + snapshot.version + ' para Windows' : 'Dwnl para Windows';
+  const folder = snapshot?.destination?.label;
+  $('destination-label').textContent = folder || 'Escolha uma pasta para salvar';
+  $('destination-label').title = folder || '';
+  $('settings-destination-label').textContent = folder || 'Nenhuma pasta escolhida.';
   $('start-at-login').checked = Boolean(snapshot?.startAtLogin);
   const serviceError = snapshot?.error || (snapshot?.readiness === 'degraded' ? 'Alguns componentes não estão disponíveis. Veja em Configurações.' : '');
   notice('service-notice', serviceError);
@@ -169,45 +178,51 @@ function renderReadiness() {
   // A link pasted while the app was preparing keeps the paste promise once it is ready.
   if (canAnalyze && state.analyzeWhenReady && !state.analyzing) { state.analyzeWhenReady = false; queueMicrotask(analyzeIfLink); }
   const dependencies = snapshot?.dependencies ?? [];
+  $('dependency-summary').textContent = dependencySummary(dependencies);
   $('dependency-list').innerHTML = dependencies.length ? dependencies.map(dep => '<li><span>' + escapeHTML(dep.name) + '</span><span>' + escapeHTML(dep.available ? dep.version || 'Disponível' : 'Indisponível') + '</span></li>').join('') : '<li>Aguardando verificação dos componentes.</li>';
   updateSelection();
 }
 
-// Finished rows get icons whose tip names the action; unfinished rows keep a worded Cancel.
+// Each row has one worded way forward (the folder, starting over, or
+// cancelling what runs now); the rest are icons whose tip names the action.
 function taskActions(task) {
-  if (!terminalStates.has(task.state)) return [{name:'cancel', label:'Cancelar'}];
+  if (!terminalStates.has(task.state)) return [activeStates.has(task.state) ? {name:'cancel', label:'Cancelar', style:'outline'} : {name:'cancel', icon:'close', tip:'Cancelar'}];
   const remove = {name:'remove', icon:'close', tip:'Apagar do histórico'};
   if (task.state !== 'completed' || !task.completedFile) {
     const retry = retryLabel(task);
-    return retry ? [{name:'retry', label:retry}, remove] : [remove];
+    return retry ? [{name:'retry', label:retry, icon:'retry'}, remove] : [remove];
   }
   const media = task.mode === 'mp3' ? 'o áudio' : 'o vídeo';
-  return [{name:'openFile', icon:'play', tip:'Abrir ' + media}, {name:'openFolder', icon:'folder', tip:'Mostrar na pasta'}, {name:'rename', icon:'pencil', tip:'Renomear ' + media}, remove];
+  return [{name:'openFolder', label:'Mostrar na pasta', icon:'folder'}, {name:'openFile', icon:'play', tip:'Abrir ' + media}, {name:'rename', icon:'pencil', tip:'Renomear ' + media}, remove];
 }
-function actionButton(task, {name, label, icon: iconName, tip}) {
+function actionButton(task, {name, label, icon: iconName, tip, style}) {
   const attributes = ' data-action="' + name + '" data-id="' + escapeHTML(task.id) + '"' + (task.state === 'canceling' ? ' disabled' : '');
-  if (!iconName) return '<button type="button"' + attributes + '>' + escapeHTML(label) + '</button>';
+  if (label) return '<button type="button"' + (style ? ' class="' + style + '"' : '') + attributes + '>' + (iconName ? icon(iconName) : '') + escapeHTML(label) + '</button>';
   return '<button type="button" class="icon-only"' + attributes + ' data-tip="' + escapeHTML(tip) + '" aria-label="' + escapeHTML(tip) + '">' + icon(iconName) + '</button>';
 }
 
 // Rows are updated in place, so progress bars animate between polls and
 // hovered or focused buttons survive each refresh.
-function updateRow(row, task) {
-  const signature = JSON.stringify(task);
+// The running download is tinted and leads with its percentage; waiting rows
+// name their place in the line.
+function updateRow(row, task, status) {
+  const signature = JSON.stringify([task, status]);
   if (row.dataset.signature === signature) return;
   row.dataset.signature = signature;
-  row.className = 'task ' + task.state;
+  const active = activeStates.has(task.state);
+  row.className = 'task ' + task.state + (active ? ' active' : '');
   const kind = terminalStates.has(task.state) ? task.state : task.mode === 'mp3' ? 'mp3' : 'video';
   if (row.dataset.icon !== kind) { row.querySelector('.task-icon').innerHTML = icon(kind); row.dataset.icon = kind; }
   const title = task.title || task.url || 'Vídeo';
   row.querySelector('.task-title').textContent = title;
   row.querySelector('.task-title').title = title;
   const percent = progressPercent(task.progress);
-  const active = activeStates.has(task.state);
-  const status = stateLabels[task.state] || task.state;
+  const percentLabel = row.querySelector('.task-percent');
+  percentLabel.hidden = !active || percent === null;
+  percentLabel.textContent = active && percent !== null ? Math.round(percent) + '%' : '';
   const received = bytes(task.progress?.completedBytes), total = bytes(task.progress?.totalBytes);
   const size = task.state === 'completed' ? bytes(task.completedFile?.sizeBytes) : received && total ? received + ' de ' + total : received;
-  const meta = [status, active && percent !== null ? Math.round(percent) + '%' : '', task.mode === 'mp3' ? 'MP3' : 'MP4', size].filter(Boolean);
+  const meta = [status, task.mode === 'mp3' ? 'MP3' : 'MP4', size].filter(Boolean);
   row.querySelector('.task-meta').innerHTML = meta.map((text, index) => '<span' + (index === 0 ? ' class="task-status"' : '') + '>' + escapeHTML(text) + '</span>').join('');
   const progress = row.querySelector('.progress');
   progress.hidden = !active;
@@ -236,9 +251,9 @@ function renderList(container, tasks) {
       row.dataset.id = task.id;
       row.style.setProperty('--vt', transitionName(task.id));
       if (task.id === state.landing) row.style.setProperty('--vt-class', 'landing');
-      row.innerHTML = '<span class="task-icon"></span><div class="task-body"><h3 class="task-title"></h3><p class="task-meta"></p><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden><div class="progress-fill"></div></div><p class="task-error" hidden></p></div><div class="task-actions"></div>';
+      row.innerHTML = '<span class="task-icon"></span><div class="task-body"><div class="task-head"><h3 class="task-title"></h3><span class="task-percent" hidden></span></div><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden><div class="progress-fill"></div></div><p class="task-meta"></p><p class="task-error" hidden></p></div><div class="task-actions"></div>';
     }
-    updateRow(row, task);
+    updateRow(row, task, waitingLabel(tasks, task));
     if (state.finishing.has(task.id)) settleIcon(row.querySelector('.task-icon'));
     if (container.children[index] !== row) container.insertBefore(row, container.children[index] ?? null);
   });
@@ -258,7 +273,12 @@ function renderTasks() {
   const queueView = state.view === 'queue';
   const tasks = queueView ? queue : history;
   const recent = queueView ? history.slice(0, recentLimit) : [];
-  $('archive-history').hidden = queueView;
+  const historyView = state.view === 'history';
+  $('archive-history').hidden = !historyView;
+  $('history-count').hidden = !historyView || history.length === 0;
+  $('history-count').textContent = history.length === 1 ? '1 item' : history.length + ' itens';
+  $('history-hint').hidden = !historyView || history.length === 0;
+  $('empty-sites').hidden = !queueView;
   $('archive-history').disabled = state.archiving || history.length === 0 || state.failures > 0;
   $('history-status').hidden = queueView || !$('history-status').textContent;
   const limitReached = (state.snapshot?.tasks?.length ?? 0) >= 200;
@@ -268,16 +288,16 @@ function renderTasks() {
 
   $('queue-count').textContent = queue.length;
   $('queue-count').hidden = queue.length === 0;
-  $('transfers-title').textContent = queueView ? 'Na fila' : 'Histórico';
+  // The page title already names the history; the queue has its own heading.
   $('task-count').textContent = tasks.length ? String(tasks.length) : '';
-  $('list-heading').hidden = queueView && queue.length === 0;
+  $('list-heading').hidden = !queueView || queue.length === 0;
   $('paused-notice').hidden = !queueView || !state.snapshot?.paused || queue.length === 0;
   renderList($('task-list'), tasks);
   renderList($('recent-list'), recent);
   $('recent-section').hidden = recent.length === 0;
 
   const legacy = state.snapshot?.legacyHistory ?? [];
-  $('legacy-section').hidden = queueView || legacy.length === 0;
+  $('legacy-section').hidden = !historyView || legacy.length === 0;
   const legacySignature = JSON.stringify(legacy);
   if (legacySignature !== state.legacySignature) {
     $('legacy-list').innerHTML = legacy.slice().reverse().map(record => {
@@ -312,12 +332,17 @@ function hideToast() {
   state.toastTimer = setTimeout(() => { $('toast').hidden = true; $('toast').classList.remove('leaving'); }, 200);
 }
 
+// Quality and bitrate are radio chips; their checked value is the choice.
+const picked = name => document.querySelector('input[name="' + name + '"]:checked')?.value ?? '';
 function currentChoice() {
-  return state.item?.videoChoices?.find(c => c.optionId === $('quality-select').value);
+  return state.item?.videoChoices?.find(c => c.optionId === picked('quality'));
 }
 
 function updateSelection() {
   $('selection').hidden = !state.analysis || !state.item;
+  $('enqueue-button').hidden = !state.analysis || !state.item;
+  // With a video found, its options take the hint's place.
+  $('source-hint').hidden = Boolean(state.analysis && state.item);
   // Once a video is found, Baixar is the one primary action; Buscar steps back.
   $('analyze-button').classList.toggle('primary', !state.item);
   if (!state.item) return;
@@ -334,7 +359,7 @@ function updateSelection() {
   $('mode-video').disabled = !videoAvailable;
   $('mode-mp3').disabled = !mp3Available;
   $('enqueue-button').disabled = state.enqueuing || preparing || !(mp3 ? mp3Available : videoAvailable && currentChoice()) || !state.snapshot?.destination?.destinationId || state.failures > 0;
-  $('enqueue-button').textContent = state.enqueuing ? 'Adicionando…' : 'Baixar';
+  $('enqueue-label').textContent = state.enqueuing ? 'Adicionando…' : 'Baixar';
   const choice = currentChoice();
   $('format-hint').textContent = preparing ? 'Preparando os componentes de download. Baixar libera em instantes.' : mp3 ? (mp3Available ? '' : 'Áudio indisponível para este vídeo.') : !videoAvailable ? 'Nenhuma qualidade de vídeo disponível.' : choice && !choice.hasAudio ? (choice.audioUnknown ? 'O som será confirmado durante o download.' : 'Este vídeo não tem som.') : '';
 }
@@ -343,7 +368,7 @@ function selectItem() {
   state.item = state.analysis.items.find(item => item.itemId === $('item-select').value) || state.analysis.items[0];
   if (!state.item) { updateSelection(); return; }
   $('media-title').textContent = state.item.title || 'Vídeo sem título';
-  $('media-meta').textContent = [clock(state.item.durationSeconds), new URL(state.analysis.sourceUrl).hostname.replace(/^www\./, '')].filter(Boolean).join(' · ');
+  $('media-meta').textContent = [new URL(state.analysis.sourceUrl).hostname.replace(/^www\./, ''), clock(state.item.durationSeconds)].filter(Boolean).join(' · ');
   renderChoices(defaultChoice(state.item.videoChoices));
   const videoAvailable = capability(state.snapshot, 'video') && state.item.videoChoices.length;
   const mp3Available = capability(state.snapshot, 'mp3') && (state.item.hasAudio || state.item.audioUnknown);
@@ -351,9 +376,12 @@ function selectItem() {
   updateSelection();
 }
 
+// Each quality is a chip: the resolution, then its size; the full label is the tip.
 function renderChoices(selected) {
-  $('quality-select').innerHTML = (state.item.videoChoices || []).map(choice => '<option value="' + escapeHTML(choice.optionId) + '">' + escapeHTML(choiceLabel(choice)) + '</option>').join('');
-  $('quality-select').value = selected;
+  $('quality-field').innerHTML = (state.item.videoChoices || []).map(choice => {
+    const {name, detail} = choiceParts(choice);
+    return '<label class="chip" title="' + escapeHTML(choiceLabel(choice)) + '"><input type="radio" name="quality" value="' + escapeHTML(choice.optionId) + '"' + (choice.optionId === selected ? ' checked' : '') + '><span><b>' + escapeHTML(name) + '</b><small>' + escapeHTML(detail) + '</small></span></label>';
+  }).join('');
 }
 
 async function analyze(event) {
@@ -414,8 +442,8 @@ async function pasteLink() {
 async function enqueue() {
   if (state.enqueuing || $('enqueue-button').disabled || !state.analysis || !state.item) return;
   const payload = {analysisId:state.analysis.analysisId,itemId:state.item.itemId,mode:mode(),destinationId:state.snapshot.destination.destinationId};
-  if (payload.mode === 'mp3') payload.bitrateKbps = Number($('bitrate-select').value);
-  else payload.videoOptionId = $('quality-select').value;
+  if (payload.mode === 'mp3') payload.bitrateKbps = Number(picked('bitrate'));
+  else payload.videoOptionId = picked('quality');
   const key = JSON.stringify(payload);
   // A retry after an ambiguous timeout must reuse the same idempotency key.
   if (key !== state.requestKey) { state.requestKey = key; state.requestId = crypto.randomUUID(); }
@@ -459,7 +487,7 @@ async function loadMore() {
   try {
     const result = await call('listFormats',{analysisId:analysis.analysisId,itemId:item.itemId,cursor:item.formatsCursor},30000);
     if (state.item !== item || state.analysis !== analysis) return;
-    const selected = $('quality-select').value;
+    const selected = picked('quality');
     item.videoChoices = appendChoices(item.videoChoices,result.choices || []);
     item.formatsCursor = result.nextCursor || '';
     renderChoices(selected);
@@ -518,7 +546,7 @@ $('enqueue-button').addEventListener('click',enqueue);
 $('more-formats').addEventListener('click',loadMore);
 $('item-select').addEventListener('change',selectItem);
 for (const input of document.querySelectorAll('input[name="mode"]')) input.addEventListener('change',updateSelection);
-$('quality-select').addEventListener('change',updateSelection);
+$('quality-field').addEventListener('change',updateSelection);
 $('source-url').addEventListener('input',() => {
   state.selectionVersion++;
   state.analyzeWhenReady = false;
@@ -529,8 +557,11 @@ $('source-url').addEventListener('paste',() => setTimeout(analyzeIfLink,0));
 $('paste-button').addEventListener('click',pasteLink);
 $('nav-queue').addEventListener('click',() => showView('queue'));
 $('nav-history').addEventListener('click',() => showView('history'));
+$('nav-settings').addEventListener('click',() => showView('settings'));
+$('nav-extension').addEventListener('click',openExtensionSteps);
 $('show-history').addEventListener('click',() => showView('history'));
 $('destination-button').addEventListener('click',() => action($('destination-button'),'chooseDestination'));
+$('settings-destination-button').addEventListener('click',() => action($('settings-destination-button'),'chooseDestination'));
 $('continue-button').addEventListener('click',() => action($('continue-button'),'continue'));
 for (const list of ['task-list','recent-list']) $(list).addEventListener('click',event => {
   const button = event.target.closest('button[data-action]');
@@ -545,7 +576,6 @@ $('toast-folder').addEventListener('click',() => { const id = state.toastTask; h
 $('toast-close').addEventListener('click',hideToast);
 $('toast').addEventListener('mouseenter',() => clearTimeout(state.toastTimer));
 $('toast').addEventListener('mouseleave',() => { if (!$('toast').hidden) state.toastTimer = setTimeout(hideToast, 4000); });
-$('settings-button').addEventListener('click',() => $('settings-dialog').showModal());
 $('extension-connect').addEventListener('click',openExtensionSteps);
 $('extension-setting-button').addEventListener('click',openExtensionSteps);
 $('extension-dismiss').addEventListener('click',() => {
@@ -686,16 +716,17 @@ const findTask = id => state.snapshot?.tasks?.find(task => task.id === id);
 async function retryTask(id) {
   const task = findTask(id);
   if (!retryLabel(task)) return;
-  // From the history the page slides over, so it jumps to the top first; in
+  // From the history the page crossfades, so it jumps to the top first; in
   // Downloads it scrolls up to the link.
-  const sliding = state.view !== 'queue';
-  window.scrollTo?.({top:0, behavior:sliding || still() ? 'auto' : 'smooth'});
+  const switching = state.view !== 'queue';
+  $('page').scrollTo?.({top:0, behavior:switching || still() ? 'auto' : 'smooth'});
   await showView('queue');
   const input = $('source-url');
   input.value = task.url;
   input.dispatchEvent(new window.Event('input'));
   state.retryMode = task.mode;
-  if (task.mode === 'mp3' && task.bitrateKbps) $('bitrate-select').value = String(task.bitrateKbps);
+  const bitrate = task.mode === 'mp3' && task.bitrateKbps && $('bitrate-' + task.bitrateKbps);
+  if (bitrate) bitrate.checked = true;
   input.focus({preventScroll:true});
   analyzeIfLink();
 }

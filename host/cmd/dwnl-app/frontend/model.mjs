@@ -52,6 +52,34 @@ export function choiceLabel(choice) {
   return parts.join(' · ');
 }
 
+// A quality chip: the resolution people name, then what it costs. The full
+// label (choiceLabel) stays the chip's tip.
+export function choiceParts(choice) {
+  const pixels = qualityPixels(choice);
+  const name = pixels === 0 ? 'Padrão' : pixels === 2160 ? '4K' : pixels + 'p';
+  const size = choice.sizeBytes ? (choice.sizeEstimated ? '≈ ' : '') + bytes(choice.sizeBytes) : '';
+  const detail = [size, !choice.hasAudio && !choice.audioUnknown ? 'sem som' : ''].filter(Boolean).join(' · ');
+  return {name, detail};
+}
+
+// Waiting rows say where they stand: the first one after the running download
+// is next, the rest count on. Other rows keep their state's name.
+export function waitingLabel(queue, task) {
+  const label = stateLabels[task.state] || task.state;
+  if (task.state !== 'queued') return label;
+  const place = queue.filter(t => !activeStates.has(t.state)).indexOf(task);
+  if (place < 0) return label;
+  return place === 0 ? 'Próximo' : (place + 1) + 'º na fila';
+}
+
+// The Componentes de download row, folded: one line about the whole check.
+export function dependencySummary(dependencies = []) {
+  if (!dependencies.length) return 'Aguardando verificação.';
+  const missing = dependencies.filter(dep => !dep.available).length;
+  if (!missing) return 'Todos disponíveis.';
+  return missing === 1 ? '1 indisponível.' : missing + ' indisponíveis.';
+}
+
 export function progressPercent(progress) {
   if (!progress) return null;
   let percent = progress.percent;
