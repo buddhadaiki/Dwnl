@@ -2,7 +2,36 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {Window} from 'happy-dom';
-import {defaultChoice, qualityPixels, progressPercent, appendChoices, partitionTasks, isVideoURL, pollDelay, capability, choiceLabel, qualityName, newlyCompleted, newlyFinished, listLayout, clock, showExtensionCard, extensionView, retryLabel, updateView, downloadInProgress} from './model.mjs';
+import {defaultChoice, qualityPixels, progressPercent, appendChoices, partitionTasks, isVideoURL, pollDelay, capability, choiceLabel, choiceParts, qualityName, newlyCompleted, newlyFinished, listLayout, clock, showExtensionCard, extensionView, retryLabel, updateView, downloadInProgress, waitingLabel, dependencySummary} from './model.mjs';
+
+// The value of a chip group (quality or bitrate) as the person picked it.
+const checked = (window, name) => window.document.querySelector('input[name="' + name + '"]:checked')?.value;
+
+test('a quality chip names the resolution and what it costs', () => {
+  assert.deepEqual(choiceParts({width:1920,height:1080,hasAudio:true,sizeBytes:536870912,sizeEstimated:true}), {name:'1080p', detail:'≈ 512 MB'});
+  assert.deepEqual(choiceParts({width:3840,height:2160,hasAudio:true}), {name:'4K', detail:''});
+  assert.deepEqual(choiceParts({width:576,height:1024,hasAudio:false,sizeBytes:1048576}), {name:'576p', detail:'1 MB · sem som'});
+  assert.deepEqual(choiceParts({hasAudio:true}), {name:'Padrão', detail:''});
+});
+
+test('waiting rows say where they stand in the line', () => {
+  const running = {id:'a',state:'downloading'};
+  const second = {id:'b',state:'queued'}, third = {id:'c',state:'queued'};
+  assert.equal(waitingLabel([running,second,third],second),'Próximo');
+  assert.equal(waitingLabel([running,second,third],third),'2º na fila');
+  // An interrupted download goes first when the line continues.
+  const interrupted = {id:'i',state:'interrupted'};
+  assert.equal(waitingLabel([interrupted,second],interrupted),'Interrompido');
+  assert.equal(waitingLabel([interrupted,second],second),'2º na fila');
+  assert.equal(waitingLabel([running],running),'Baixando');
+});
+
+test('the components row sums up what the check found', () => {
+  assert.equal(dependencySummary([]),'Aguardando verificação.');
+  assert.equal(dependencySummary([{name:'yt-dlp',available:true},{name:'FFmpeg',available:true}]),'Todos disponíveis.');
+  assert.equal(dependencySummary([{name:'yt-dlp',available:false},{name:'FFmpeg',available:true}]),'1 indisponível.');
+  assert.equal(dependencySummary([{name:'yt-dlp',available:false},{name:'FFmpeg',available:false}]),'2 indisponíveis.');
+});
 
 test('quality selection treats a portrait Short as 1080p, without selecting 4K', () => {
   const choices = [
@@ -157,15 +186,20 @@ test('desktop uses native state, explicit quality, guards double clicks and esca
     await settle();
     const $ = id => window.document.getElementById(id);
     assert.equal($('analyze-button').disabled,false);
+    assert.equal($('enqueue-button').hidden,true,'Baixar waits for a video');
     $('source-url').value='https://youtube.com/shorts/123';
     $('analyze-form').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
     await settle();
-    assert.equal($('quality-select').value,'short');
+    // Every quality is a visible chip; the Short's 1080p is picked, not 4K.
+    assert.deepEqual([...$('quality-field').querySelectorAll('input[name="quality"]')].map(input => input.value),['4k','short']);
+    assert.equal(checked(window,'quality'),'short');
+    assert.equal($('enqueue-button').hidden,false);
     assert.equal($('media-title').textContent,'<img src=x onerror=alert(1)>');
     assert.equal(window.document.querySelector('img'),null);
     $('more-formats').click();
     await settle();
-    assert.equal($('quality-select').value,'short');
+    assert.equal(checked(window,'quality'),'short');
+    assert.equal($('quality-field').querySelectorAll('input[name="quality"]').length,3);
     $('enqueue-button').click();
     $('enqueue-button').click();
     await settle();
@@ -321,14 +355,20 @@ test('history rows describe their buttons, confirm removal and rename the video'
     $('nav-history').click();
     const row = id => $('task-list').querySelector('article[data-id="'+id+'"]');
     const buttons = id => [...row(id).querySelectorAll('.task-actions button')];
-    // Every icon names its action for the hover tip and for screen readers.
-    assert.deepEqual(buttons('done').map(b => [b.dataset.action, b.dataset.tip, b.getAttribute('aria-label')]), [
-      ['openFile','Abrir o vídeo','Abrir o vídeo'],
-      ['openFolder','Mostrar na pasta','Mostrar na pasta'],
-      ['rename','Renomear o vídeo','Renomear o vídeo'],
-      ['remove','Apagar do histórico','Apagar do histórico'],
+    // The folder is the worded action; every icon names its action for the
+    // hover tip and for screen readers.
+    const name = b => b.getAttribute('aria-label') ?? b.textContent;
+    assert.deepEqual(buttons('done').map(b => [b.dataset.action, name(b)]), [
+      ['openFolder','Mostrar na pasta'],
+      ['openFile','Abrir o vídeo'],
+      ['rename','Renomear o vídeo'],
+      ['remove','Apagar do histórico'],
     ]);
+    for (const b of buttons('done').slice(1)) assert.equal(b.dataset.tip, b.getAttribute('aria-label'));
     assert.deepEqual(buttons('failed').map(b => b.dataset.action), ['retry','remove']);
+    assert.equal($('page-title').textContent,'Histórico');
+    assert.equal($('history-count').textContent,'2 itens');
+    assert.equal($('archive-history').hidden,false);
 
     buttons('done')[3].click(); await settle();
     assert.equal($('remove-dialog').open,true);
@@ -404,7 +444,7 @@ test('trying a failed MP3 again brings its link back and keeps the format', asyn
     assert.deepEqual(analyzed,[failed.url]);
     assert.equal($('selection').hidden,false);
     assert.equal($('mode-mp3').checked,true);
-    assert.equal($('bitrate-select').value,'320');
+    assert.equal(checked(window,'bitrate'),'320');
   } finally {
     window.dispatchEvent(new window.Event('beforeunload')); await window.happyDOM.abort();
     delete globalThis.document;delete globalThis.window;
@@ -528,5 +568,66 @@ test('updating checks GitHub on click, warns about a running download and instal
   } finally {
     window.dispatchEvent(new window.Event('beforeunload')); await window.happyDOM.abort();
     delete globalThis.document; delete globalThis.window;
+  }
+});
+
+test('the sidebar leads to Downloads, Histórico and Configurações, and the line shows who runs now', async () => {
+  const window = new Window({url:'http://localhost/',settings:{disableJavaScriptFileLoading:true,disableJavaScriptEvaluation:true}});
+  window.document.write(await readFile(new URL('./index.html',import.meta.url),'utf8'));
+  globalThis.window = window; globalThis.document = window.document;
+  const MB = 1048576;
+  const snapshot = {version:'0.5.0',readiness:'ready',capabilities:{video:true,mp3:true,networkAccess:true},destination:{destinationId:'d',label:'C:\\Downloads\\Dwnl'},startAtLogin:true,
+    dependencies:[{name:'yt-dlp',available:true,version:'1'},{name:'FFmpeg',available:false}],
+    extension:{folder:'C:\\Dwnl\\extension',connected:false},
+    tasks:[{id:'run',title:'Agora',state:'downloading',mode:'video',progress:{completedBytes:62*MB,totalBytes:100*MB}},{id:'next',title:'Depois',state:'queued',mode:'mp3'},{id:'last',title:'Por último',state:'queued',mode:'video'}]};
+  const calls = [];
+  window.go={main:{App:{Call:async(method,serialized) => {
+    if (method === 'snapshot') return snapshot;
+    calls.push({method,payload:JSON.parse(serialized)});
+    return {};
+  }}}};
+  const settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setTimeout(resolve,0));};
+  try {
+    await import('./app.js?sidebar='+Date.now()); await settle();
+    const $=id=>window.document.getElementById(id);
+    const row = id => $('task-list').querySelector('article[data-id="'+id+'"]');
+    assert.match($('service-label').textContent,/Pronto/);
+    assert.equal($('nav-version').textContent,'Dwnl 0.5.0');
+    assert.equal($('page-title').textContent,'Downloads');
+    // The running download leads with its percentage and a worded Cancelar.
+    assert.ok(row('run').classList.contains('active'));
+    assert.equal(row('run').querySelector('.task-percent').textContent,'62%');
+    assert.equal(row('run').querySelector('button[data-action="cancel"]').textContent,'Cancelar');
+    // Waiting rows say their place and cancel with a named icon.
+    assert.match(row('next').querySelector('.task-meta').textContent,/Próximo/);
+    assert.match(row('last').querySelector('.task-meta').textContent,/2º na fila/);
+    assert.equal(row('next').querySelector('button[data-action="cancel"]').getAttribute('aria-label'),'Cancelar');
+    assert.equal(row('next').querySelector('.task-percent').hidden,true);
+
+    // The extension's place in the sidebar opens its steps.
+    assert.equal($('nav-extension').hidden,false);
+    assert.match($('nav-extension').title,/não conectada/);
+    $('nav-extension').click(); await settle();
+    assert.equal($('extension-dialog').open,true);
+    $('extension-dialog').close();
+
+    $('nav-settings').click(); await settle();
+    assert.equal($('nav-settings').getAttribute('aria-current'),'page');
+    assert.equal($('nav-queue').getAttribute('aria-current'),null);
+    assert.equal($('page-title').textContent,'Configurações');
+    assert.equal($('settings-page').hidden,false);
+    assert.equal($('composer').hidden,true);
+    assert.equal($('transfers').hidden,true);
+    assert.equal($('settings-destination-label').textContent,'C:\\Downloads\\Dwnl');
+    assert.equal($('dependency-summary').textContent,'1 indisponível.');
+    $('settings-destination-button').click(); await settle();
+    assert.deepEqual(calls.at(-1),{method:'chooseDestination',payload:{}});
+
+    $('nav-queue').click(); await settle();
+    assert.equal($('settings-page').hidden,true);
+    assert.equal($('composer').hidden,false);
+  } finally {
+    window.dispatchEvent(new window.Event('beforeunload')); await window.happyDOM.abort();
+    delete globalThis.document;delete globalThis.window;
   }
 });
