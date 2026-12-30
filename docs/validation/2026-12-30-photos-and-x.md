@@ -62,12 +62,20 @@ Depois do commit das features, quatro revisores que não escreveram o código le
 
 A revisão de segurança também leu a política de rede, os nomes de arquivo, os argumentos do yt-dlp e do FFmpeg, as mensagens da extensão e o que é mostrado na tela, sem outros achados.
 
+Outro revisor leu depois só as correções acima, em duas passadas, e achou cinco pontos leves, todos corrigidos com teste:
+
+- Post do X que só cita a foto de outra pessoa, sem escrever nada, saía como `Foto de <quem citou>`. Agora leva o nome de quem fez a foto. Visto só com respostas simuladas.
+- "Tentar de novo" marcava tudo, sem avisar, quando a primeira busca só tinha achado um item e a nova acha vários. Agora nada vem marcado e a tela pede para escolher.
+- Depois de um segundo envio com o post já diferente, um item que ainda faltava podia ficar desmarcado.
+- Num post que mudou, um MP3 pedido de novo podia abrir como MP4.
+- Uma condição do nome dos posts do X estava sem teste.
+
 ## Suítes automáticas
 
 - Go, `go test -p 1 ./... -count=1`: todos os 14 pacotes com testes passaram, com e sem os binários reais. `go vet` limpo.
-- Adaptador Python: 129 testes passaram.
+- Adaptador Python: 130 testes passaram.
 - Janela: 53 testes passaram. Typecheck limpo.
-- TypeScript: 355 passaram e 3 falharam. As falhas, e o arquivo `tests/integration/native.test.ts`, que não abre, dependem de arquivos ausentes nesta máquina: ZIPs do Deno e do FFmpeg, binários em `.tools/media` e `dwnl-test-harness.exe`.
+- TypeScript: 355 passaram e 3 falharam. As falhas, e o arquivo `tests/integration/native.test.ts`, que não abre, dependem de arquivos ausentes nesta máquina: ZIPs do Deno e do FFmpeg, binários em `.tools/media` e `dwnl-test-harness.exe`. Com o computador muito carregado, os testes do instalador também estouram o limite de tempo; repetidos com folga, passaram.
 
 ## Limites
 

@@ -34,7 +34,7 @@ from yt_dlp.extractor.tiktok import TikTokIE, TikTokVMIE
 from yt_dlp.extractor.twitter import TwitterIE
 from yt_dlp.networking.common import Request, RequestHandler, Response, _REQUEST_HANDLERS
 from yt_dlp.networking.exceptions import RequestError, TransportError, HTTPError
-from yt_dlp.utils import ExtractorError, unescapeHTML, update_url_query
+from yt_dlp.utils import ExtractorError, traverse_obj, unescapeHTML, update_url_query
 from yt_dlp.version import __version__ as YT_DLP_VERSION
 
 __all__ = ['DwnlIE']
@@ -943,7 +943,11 @@ class _Twitter(_CookieFreeMixin, TwitterIE):
                 inner = (holder.get(key) or {}).get('result')
                 if isinstance(inner, dict) and isinstance(inner.get('tweet'), dict):
                     holder[key]['result'] = inner['tweet']
-            return super()._graphql_to_legacy(data, twid)
+            status = super()._graphql_to_legacy(data, twid)
+            author = traverse_obj(tweet, ('quoted_status_result', 'result', 'core', 'user_results', 'result', 'legacy', {dict}))
+            if author and status.get('quoted_status'):
+                status['quoted_status']['user'] = author
+            return status
         if re.search(r'deleted|no longer exists|suspended|deactivated', reason, re.I):
             raise no_media('the post was removed')
         self.raise_login_required()
@@ -978,6 +982,9 @@ class _Twitter(_CookieFreeMixin, TwitterIE):
             raise no_media('the post has no photo or video')
         text = status.get('full_text') or status.get('text') or ''
         status['full_text'] = unescapeHTML(re.sub(r'(?:(?:^|\s+)https?://t\.co/\w+)+\s*$', '', text))
+        author = (status.get('quoted_status') or {}).get('user')
+        if author and 'card' not in status and not status['full_text'].strip():
+            status['user'] = author  # Nothing here is from who quoted it.
         return status
 
     def _extract_variant_formats(self, variant, video_id):
