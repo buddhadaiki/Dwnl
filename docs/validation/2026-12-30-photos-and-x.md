@@ -34,6 +34,14 @@ Também com o app de verdade:
 - **Baixar de novo:** a busca refeita marcou só a foto cancelada.
 - **Pedido repetido:** o mesmo envio pela extensão, duas vezes, devolveu as mesmas tarefas.
 
+## App instalado
+
+A 0.5.0 foi instalada por cima da 0.4.100 neste PC, pelo instalador, sem forçar o app a fechar. Fila, histórico e preferências ficaram iguais. Depois, no app instalado:
+- **Pela janela:** o vídeo do TikTok que a 0.4.100 recusou duas vezes baixou em 540 × 962, e só a foto 2 de um post do X com 4 foi salva.
+- **Pela extensão instalada**, num Chrome com perfil temporário e a ponte real: busca nos quatro sites e download de uma foto do Instagram, uma do TikTok e um Short em 1080p. O Short foi buscado 6 vezes seguidas na versão final, sem falha.
+
+Uma atualização a partir da 0.4.1 pública não foi testada.
+
 ## Defeitos achados nesta validação
 
 **Vídeo do TikTok recusado depois de baixar.** O app exigia o tamanho exato que a página anuncia. O TikTok anuncia 576 × 1024, mas parte dos arquivos tem 540 × 960. Dos 4 vídeos medidos, 2 eram assim, e falhariam em toda tentativa com "O arquivo não passou na verificação". A regra existia desde a primeira versão do download. Agora o app aceita até 10% de diferença com a mesma proporção. Outra proporção ou outra qualidade continua sendo recusada (`TestListedSizeMayDifferSlightlyFromTheFile`).
