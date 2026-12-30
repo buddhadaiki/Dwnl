@@ -16,6 +16,9 @@ const leaseWarning = "Outro processo de download está ativo. Aguarde e use Cont
 const cleanupWarning = "Download concluído; não foi possível remover todos os arquivos temporários privados."
 
 var errSelectionChanged = errors.New("A fonte ou o formato selecionado mudou. Analise novamente e escolha o formato; nenhuma qualidade alternativa foi baixada.")
+var errPhotoChanged = errors.New("Esta foto mudou ou saiu do post. Busque o link de novo; nenhuma outra foi baixada no lugar dela.")
+
+const postStoppedMessage = "O site parou de responder a este post. Tente de novo mais tarde."
 
 func (s *Service) worker() {
 	defer s.wg.Done()
@@ -95,12 +98,43 @@ func (s *Service) worker() {
 	}
 }
 
+func usableAnalysis(a contracts.Analysis) bool {
+	expires, _ := time.Parse(time.RFC3339, a.ExpiresAt)
+	return time.Now().Add(5 * time.Second).Before(expires)
+}
+
+// findSelection looks for the item and choice of a saved task in another
+// search. UI positions and titles cannot select a different clip or a lower
+// quality: exactly one private identity has to match.
+func (s *Service) findSelection(a contracts.Analysis, r queuedRecord) (selected contracts.MediaItem, choice *contracts.VideoChoice, found bool) {
+	matches := 0
+	for _, item := range a.Items {
+		if r.Task.Mode == contracts.ModeMP3 {
+			identity, e := s.engine.SelectionIdentity(a.AnalysisID, item.ItemID, "")
+			if e == nil && identity == r.Identity {
+				selected = item
+				matches++
+			}
+			continue
+		}
+		for _, candidate := range item.VideoChoices {
+			identity, e := s.engine.SelectionIdentity(a.AnalysisID, item.ItemID, candidate.OptionID)
+			if e == nil && identity == r.Identity {
+				selected = item
+				copy := candidate
+				choice = &copy
+				matches++
+			}
+		}
+	}
+	return selected, choice, matches == 1
+}
+
 func (s *Service) selectPlan(ctx context.Context, r queuedRecord) (contracts.Analysis, contracts.MediaItem, *contracts.VideoChoice, error) {
 	s.mu.Lock()
 	a, ok := s.analyses[r.Selection.AnalysisID]
 	s.mu.Unlock()
-	expires, _ := time.Parse(time.RFC3339, a.ExpiresAt)
-	if ok && time.Now().Add(5*time.Second).Before(expires) {
+	if ok && usableAnalysis(a) {
 		if identity, err := s.engine.SelectionIdentity(a.AnalysisID, r.Selection.ItemID, r.Selection.VideoOptionID); err == nil && identity == r.Identity {
 			for _, item := range a.Items {
 				if item.ItemID == r.Selection.ItemID {
@@ -117,8 +151,12 @@ func (s *Service) selectPlan(ctx context.Context, r queuedRecord) (contracts.Ana
 			}
 		}
 	}
-	// Expiry/restart refreshes the source; UI positions and titles cannot select
-	// a different clip or a lower quality. Require one exact private identity.
+	if r.Task.PostID != "" && r.Task.PostID == s.refreshedPost && usableAnalysis(s.refreshed) {
+		if item, choice, found := s.findSelection(s.refreshed, r); found {
+			return s.refreshed, item, choice, nil
+		}
+	}
+	// Expiry or a restart refreshes the source.
 	select {
 	case s.analyzeSlot <- struct{}{}:
 		defer func() { <-s.analyzeSlot }()
@@ -132,29 +170,12 @@ func (s *Service) selectPlan(ctx context.Context, r queuedRecord) (contracts.Ana
 		return a, contracts.MediaItem{}, nil, err
 	}
 	a.HostSessionID = s.sessionID
-	var selected contracts.MediaItem
-	var choice *contracts.VideoChoice
-	matches := 0
-	for _, item := range a.Items {
-		if r.Task.Mode == contracts.ModeMP3 {
-			identity, e := s.engine.SelectionIdentity(a.AnalysisID, item.ItemID, "")
-			if e == nil && identity == r.Identity {
-				selected = item
-				matches++
-			}
-		} else {
-			for _, candidate := range item.VideoChoices {
-				identity, e := s.engine.SelectionIdentity(a.AnalysisID, item.ItemID, candidate.OptionID)
-				if e == nil && identity == r.Identity {
-					selected = item
-					copy := candidate
-					choice = &copy
-					matches++
-				}
-			}
+	s.refreshed, s.refreshedPost = a, r.Task.PostID
+	selected, choice, found := s.findSelection(a, r)
+	if !found {
+		if r.Task.Container == "jpg" || r.Task.Container == "png" {
+			return a, contracts.MediaItem{}, nil, errPhotoChanged
 		}
-	}
-	if matches != 1 {
 		return a, contracts.MediaItem{}, nil, errSelectionChanged
 	}
 	return a, selected, choice, nil
@@ -267,9 +288,12 @@ func (s *Service) execute(ctx context.Context, r queuedRecord) {
 	default:
 		task.State = "failed"
 		task.Error = safeError(err)
+		if protocol != nil && protocol.Code == contracts.AccessRestricted {
+			s.stopPost(task.PostID)
+		}
 	}
-	// Only this host-generated selection error is safe to show literally.
-	if errors.Is(err, errSelectionChanged) {
+	// Only these host-generated selection errors are safe to show literally.
+	if errors.Is(err, errSelectionChanged) || errors.Is(err, errPhotoChanged) {
 		task.Error = err.Error()
 	}
 	if cleanupErr != nil && err == nil {
@@ -293,6 +317,21 @@ func (s *Service) execute(ctx context.Context, r queuedRecord) {
 		s.persistFailure(e)
 	}
 	s.mu.Unlock()
+}
+
+// stopPost fails the items of a post that still wait once the site refused one
+// of them: asking again for each would only prolong the refusal. Caller holds
+// mu and saves the queue.
+func (s *Service) stopPost(postID string) {
+	if postID == "" {
+		return
+	}
+	for i := range s.tasks {
+		if t := &s.tasks[i].Task; t.PostID == postID && t.State == "queued" {
+			t.State = "failed"
+			t.Error = postStoppedMessage
+		}
+	}
 }
 
 // The engine already hashed the published bytes; re-reading a multi-gigabyte

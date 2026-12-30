@@ -1,6 +1,6 @@
 import type { BrowserAPI, BrowserPort } from '../src/browser.js';
 import { registerDesktopWorker } from '../src/desktop-worker.js';
-import { DESKTOP_PORT, type DesktopRequest, type DesktopSnapshot, type DesktopTask } from '../src/desktop-client.js';
+import { DESKTOP_PORT, type DesktopRequest, type DesktopSnapshot, type DesktopTask, type EnqueueItemsPayload } from '../src/desktop-client.js';
 import type { VideoChoice } from '../src/protocol.js';
 import { analysis } from './fixtures.js';
 export function channel(sender?: BrowserPort['sender']) {
@@ -25,6 +25,15 @@ export function environment() {
   const reply = (port: BrowserPort, request: DesktopRequest, result: unknown) => {
     if (request.method === 'analyze') env.analyses.add((result as { analysisId: string }).analysisId);
     port.postMessage({ version: 2, id: request.id, result });
+  };
+  // Like the app, a batch is queued once however often it is asked for.
+  const queueItems = (request: DesktopRequest): DesktopTask[] => {
+    const { requestId, items } = request.payload as EnqueueItemsPayload;
+    if (!snapshot.tasks.some(task => task.postId === requestId)) snapshot.tasks.push(...items.map((picked, index): DesktopTask => {
+      const item = env.media.items.find(item => item.itemId === picked.itemId)!, container = picked.mode === 'video' ? item.videoChoices.find(choice => choice.optionId === picked.videoOptionId)!.container : undefined;
+      return { id: 'job-' + (snapshot.tasks.length + index), requestId: requestId + '-' + (index + 1), postId: requestId, position: env.media.items.indexOf(item) + 1, ...(container && container !== 'mp4' ? { container } : {}), url: '', title: item.title, mode: picked.mode, state: 'queued', createdAt: new Date().toISOString() };
+    }));
+    return snapshot.tasks.filter(task => task.postId === requestId);
   };
   const refuse = (port: BrowserPort, request: DesktopRequest, code: string, message = 'Falha de teste') => port.postMessage({ version: 2, id: request.id, error: { code, message } });
   const browser: BrowserAPI = {
@@ -51,6 +60,9 @@ export function environment() {
             let task = snapshot.tasks.find(task => task.requestId === payload.requestId);
             if (!task) { task = { id: 'job-' + snapshot.tasks.length, requestId: payload.requestId, url: env.media.sourceUrl, title: env.media.items[0].title, mode: payload.mode, state: 'queued', createdAt: new Date().toISOString() }; snapshot.tasks.push(task); }
             reply(pair.worker, request, structuredClone(task));
+          } else if (request.method === 'enqueueItems') {
+            if (env.enqueueError) { refuse(pair.worker, request, env.enqueueError); return; }
+            reply(pair.worker, request, { tasks: structuredClone(queueItems(request)) });
           } else if (request.method === 'chooseDestination') reply(pair.worker, request, { destinationId: 'new-destination', label: 'Vídeos', canceled: false });
           else if (request.method === 'continue') { snapshot.paused = false; reply(pair.worker, request, snapshot); }
           else reply(pair.worker, request, {});
@@ -65,5 +77,5 @@ export function environment() {
     },
   };
   registerDesktopWorker(browser);
-  return { ...env, state: env, browser, connectPort: (port: BrowserPort) => onConnect.forEach(fn => fn(port)), reply, refuse };
+  return { ...env, state: env, browser, connectPort: (port: BrowserPort) => onConnect.forEach(fn => fn(port)), reply, refuse, queueItems };
 }

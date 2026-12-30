@@ -129,6 +129,42 @@ func TestWholeSecondDurationsAllowTikTokRounding(t *testing.T) {
 	}
 }
 
+// TikTok lists 576x1024 for files of 540x960. The fixture has 160x90.
+func TestListedSizeMayDifferSlightlyFromTheFile(t *testing.T) {
+	for _, tc := range []struct {
+		listed string
+		ok     bool
+	}{{`"width":170,"height":96`, true}, {`"width":160,"height":98`, false}, {`"width":90,"height":160`, false}, {`"width":214,"height":120`, false}, {`"height":96`, false}} {
+		t.Run(tc.listed, func(t *testing.T) {
+			local := mediaRunner(t)
+			media := generateFixture(t, local)
+			raw := []byte(`{"entries":[{"id":"owned","title":"Listed size fixture","duration":2,"formats":[{"format_id":"v","ext":"mp4","vcodec":"h264","acodec":"none",` + tc.listed + `},{"format_id":"a","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","abr":128}]}]}`)
+			root := testutil.TempDir(t)
+			e, _ := New(Config{HostSessionID: "online-session", Runner: &downloadBoundaryRunner{local: local, metadata: raw, media: media}, PrivateBinDir: local.bin, AnalysisRoot: filepath.Join(root, "analyses")})
+			e.capabilities = contracts.Capabilities{Video: true, MP3: true, NetworkAccess: true}
+			a, err := e.Analyze(context.Background(), "https://www.tiktok.com/@owned/video/123")
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := e.Execute(context.Background(), localPlan(t, a, contracts.ModeVideo), nil)
+			if !tc.ok {
+				code(t, err, contracts.InvalidOutput)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			proof, err := e.probeMedia(context.Background(), result.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v := proof.stream("video"); v.Width != 160 || v.Height != 90 {
+				t.Fatalf("saved %dx%d", v.Width, v.Height)
+			}
+		})
+	}
+}
+
 type metadataRunner struct {
 	specs []ports.ExecSpec
 	raw   []byte
@@ -176,6 +212,10 @@ func TestOnlineAnalyzeUsesPrivateAdapterAndOffersActualMultiItems(t *testing.T) 
 	}
 	if !strings.Contains(args, "youtube:player_client=visionos,web;fetch_pot=never") {
 		t.Fatalf("extractor used obsolete or unrestricted YouTube clients: %v", r.specs[0].Args)
+	}
+	// The syndication endpoint refuses everyone since December 2026.
+	if !strings.Contains(args, "twitter:api=graphql") || strings.Contains(args, "syndication") {
+		t.Fatalf("extractor does not use the visitor route of X: %v", r.specs[0].Args)
 	}
 	entries, err := os.ReadDir(analysisRoot)
 	if err != nil || len(entries) != 0 {
@@ -344,5 +384,32 @@ func TestReplacedProgressiveAudioDoesNotExposeOriginalFormatSize(t *testing.T) {
 		if choice.SizeBytes != nil || choice.SizeEstimated {
 			t.Fatalf("size of original progressive format exposed after audio replacement: %+v", choice)
 		}
+	}
+}
+
+func TestOmittedPostItemsAreReported(t *testing.T) {
+	for metadata, want := range map[string]bool{
+		`{"entries":[` + photoEntry("a", "Foto") + `],"omitted":2}`: true,
+		`{"entries":[` + photoEntry("a", "Foto") + `],"omitted":0}`: false,
+		`{"entries":[` + photoEntry("a", "Foto") + `]}`:             false,
+	} {
+		if _, a := postEngine(t, &postRunner{metadata: metadata}); a.OmittedMetadata != want {
+			t.Errorf("%s: omitted=%t", metadata, a.OmittedMetadata)
+		}
+	}
+}
+
+type markerRunner string
+
+func (r markerRunner) Run(_ context.Context, _ ports.ExecSpec, emit func(ports.ProcessLine)) (ports.ProcessResult, error) {
+	emit(ports.ProcessLine{Stream: ports.Stderr, Text: "ERROR: [Dwnl] " + string(r) + " private detail"})
+	return ports.ProcessResult{ExitCode: 1}, nil
+}
+func TestAdapterMarkersBecomeErrorCodes(t *testing.T) {
+	for marker, want := range map[markerRunner]contracts.ErrorCode{"DWNL_NO_MEDIA:": contracts.NoMedia, "DWNL_ACCESS_RESTRICTED:": contracts.AccessRestricted, "DWNL_INVALID_SELECTION:": contracts.InvalidSelection} {
+		root := testutil.TempDir(t)
+		e, _ := New(Config{HostSessionID: "session", Runner: marker, PrivateBinDir: filepath.Join(root, "bin"), AnalysisRoot: filepath.Join(root, "analyses")})
+		_, err := e.Analyze(context.Background(), "https://x.com/owned/status/123")
+		code(t, err, want)
 	}
 }

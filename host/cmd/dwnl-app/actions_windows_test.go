@@ -11,6 +11,19 @@ import (
 	"testing"
 )
 
+func TestOnlyMediaFilesOpen(t *testing.T) {
+	for _, name := range []string{"Foto 1.jpg", "Foto 2.PNG", "GIF.gif", "Vídeo.mp4", "Som.mp3"} {
+		if !openable(`C:\Downloads\` + name) {
+			t.Fatalf("%s refused", name)
+		}
+	}
+	for _, name := range []string{"foto.jpg.exe", "foto.html", "foto.svg", "foto.lnk", "foto"} {
+		if openable(`C:\Downloads\` + name) {
+			t.Fatalf("%s opened", name)
+		}
+	}
+}
+
 func TestCompletedFileVerification(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "video.mp4")
 	data := []byte("same-sized-original-media")

@@ -3,7 +3,8 @@ import { createInitialState, isTerminal, markStartPending, reduceState, selectIt
 import { NativeTransportError, requestId } from './controller.js';
 import { browserAPI } from './browser.js';
 import { PopupNativeClient } from './popup-client.js';
-import { qualityName } from './quality.js';
+import { itemKind } from './post.js';
+import { choiceName, isPhoto } from './quality.js';
 
 export interface PopupClient extends NativeClient {
   snapshot?(): Promise<AppState>; subscribeState?(listener: (state: AppState) => void): () => void;
@@ -12,7 +13,7 @@ export interface PopupClient extends NativeClient {
 export interface PopupOptions { client: PopupClient; currentTab(): Promise<string | undefined>; initialState?: AppState; installer?: { available(): Promise<boolean>; download(): Promise<void> } }
 const stateLabels: Record<JobState, string> = { analyzing: 'Analisando', ready: 'Pronto', downloading: 'Baixando', muxing: 'Juntando áudio e vídeo', converting: 'Convertendo para MP3', saving: 'Salvando', completed: 'Concluído', canceling: 'Cancelando', canceled: 'Cancelado', failed: 'Falhou', interrupted: 'Interrompido' };
 const errorLabels: Record<ErrorCode, string> = {
-  INVALID_MESSAGE: 'Use um link HTTPS de YouTube, Instagram, TikTok ou X, sem credenciais.', MESSAGE_TOO_LARGE: 'O auxiliar enviou dados demais. Tente analisar novamente.', INCOMPATIBLE_PROTOCOL: 'Esta extensão e o auxiliar usam versões incompatíveis. Instale o pacote correspondente.', UNKNOWN_OPERATION: 'O auxiliar não reconheceu a operação. Confira a versão do pacote.', INVALID_SELECTION: 'A opção escolhida não está mais disponível. Analise o link novamente.', SESSION_ENDED: 'A conexão anterior terminou. Verifique o resultado antes de criar outra tarefa.', ANALYSIS_EXPIRED: 'A análise expirou. Analise o link novamente.', INVALID_CURSOR: 'Não foi possível carregar os formatos. Analise o link novamente.', BUSY: 'Já existe uma tarefa ativa. Aguarde ou cancele antes de iniciar outra.', REQUEST_CONFLICT: 'A identidade desta solicitação já foi usada com outra seleção.', UNKNOWN_JOB: 'A tarefa não foi encontrada. Verifique a conexão e o histórico.', DEPENDENCY_UNAVAILABLE: 'Falta uma dependência no auxiliar. Confira a instalação do pacote Dwnl.', MP3_UNAVAILABLE: 'O encoder MP3 não está disponível neste pacote.', NO_AUDIO: 'Este conteúdo não tem áudio disponível para MP3.', ACCESS_RESTRICTED: 'A plataforma bloqueou o acesso a este conteúdo.', NETWORK_ERROR: 'O auxiliar ou a rede não respondeu. Verifique a tarefa antes de tentar novamente.', NETWORK_POLICY_BLOCKED: 'A extração está bloqueada pela proteção de rede do motor.', DESTINATION_ERROR: 'Não foi possível gravar na pasta escolhida. Escolha outra pasta.', DISK_FULL: 'O disco está cheio. Libere espaço ou escolha outra pasta.', ENGINE_ERROR: 'O motor não conseguiu processar este conteúdo.', CANCEL_FAILED: 'O encerramento da tarefa não foi confirmado. Verifique a tarefa.', INVALID_OUTPUT: 'O arquivo não passou na verificação. A tarefa não foi concluída.', INTERNAL_ERROR: 'O auxiliar encontrou um erro interno. Verifique a tarefa antes de tentar novamente.',
+  INVALID_MESSAGE: 'Use um link HTTPS de YouTube, Instagram, TikTok ou X, sem credenciais.', MESSAGE_TOO_LARGE: 'O auxiliar enviou dados demais. Tente analisar novamente.', INCOMPATIBLE_PROTOCOL: 'Esta extensão e o auxiliar usam versões incompatíveis. Instale o pacote correspondente.', UNKNOWN_OPERATION: 'O auxiliar não reconheceu a operação. Confira a versão do pacote.', INVALID_SELECTION: 'A opção escolhida não está mais disponível. Analise o link novamente.', SESSION_ENDED: 'A conexão anterior terminou. Verifique o resultado antes de criar outra tarefa.', ANALYSIS_EXPIRED: 'A análise expirou. Analise o link novamente.', INVALID_CURSOR: 'Não foi possível carregar os formatos. Analise o link novamente.', BUSY: 'Já existe uma tarefa ativa. Aguarde ou cancele antes de iniciar outra.', REQUEST_CONFLICT: 'A identidade desta solicitação já foi usada com outra seleção.', UNKNOWN_JOB: 'A tarefa não foi encontrada. Verifique a conexão e o histórico.', DEPENDENCY_UNAVAILABLE: 'Falta uma dependência no auxiliar. Confira a instalação do pacote Dwnl.', MP3_UNAVAILABLE: 'O encoder MP3 não está disponível neste pacote.', NO_AUDIO: 'Este conteúdo não tem áudio disponível para MP3.', NO_MEDIA: 'Este post não tem vídeo nem foto, ou não existe mais.', ACCESS_RESTRICTED: 'A plataforma bloqueou o acesso a este conteúdo.', NETWORK_ERROR: 'O auxiliar ou a rede não respondeu. Verifique a tarefa antes de tentar novamente.', NETWORK_POLICY_BLOCKED: 'A extração está bloqueada pela proteção de rede do motor.', DESTINATION_ERROR: 'Não foi possível gravar na pasta escolhida. Escolha outra pasta.', DISK_FULL: 'O disco está cheio. Libere espaço ou escolha outra pasta.', ENGINE_ERROR: 'O motor não conseguiu processar este conteúdo.', CANCEL_FAILED: 'O encerramento da tarefa não foi confirmado. Verifique a tarefa.', INVALID_OUTPUT: 'O arquivo não passou na verificação. A tarefa não foi concluída.', INTERNAL_ERROR: 'O auxiliar encontrou um erro interno. Verifique a tarefa antes de tentar novamente.',
 };
 export function formatBytes(bytes?: number, estimated = false): string {
   if (bytes === undefined) return 'tamanho desconhecido';
@@ -21,7 +22,7 @@ export function formatBytes(bytes?: number, estimated = false): string {
   return `${estimated ? '≈ ' : ''}${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: index > 0 ? 1 : 0 }).format(value)} ${units[index]}${estimated ? ' estimados' : ''}`;
 }
 function choiceLabel(choice: VideoChoice): string {
-  return choice.sizeBytes === undefined ? qualityName(choice) : `${qualityName(choice)} · ${formatBytes(choice.sizeBytes, choice.sizeEstimated)}`;
+  return choice.sizeBytes === undefined || choice.container === 'gif' ? choiceName(choice) : `${choiceName(choice)} · ${formatBytes(choice.sizeBytes, choice.sizeEstimated)}`;
 }
 function formatDuration(seconds?: number): string {
   return seconds === undefined ? 'Duração desconhecida' : `${Math.floor(seconds / 60)} min ${Math.floor(seconds % 60).toString().padStart(2, '0')} s`;
@@ -77,22 +78,24 @@ export function mountPopup(document: Document, options: PopupOptions): { ready: 
     if (item) {
       fillOptions('item', state.analysis!.items.map(value => ({ value: value.itemId, label: value.title })), item.itemId);
       hide('item-field', state.analysis!.items.length === 1);
-      text('media-title', item.title); text('media-detail', `${formatDuration(item.durationSeconds)} · ${item.hasAudio ? 'Com áudio' : item.audioUnknown ? 'Áudio a confirmar após baixar' : 'Sem áudio'}`);
+      const kind = itemKind(item), kindName = { photo: 'Foto', gif: 'GIF', video: 'Vídeo', audio: 'Vídeo' }[kind];
+      text('media-title', item.title); text('media-detail', kind === 'photo' ? 'Foto' : `${formatDuration(item.durationSeconds)} · ${item.hasAudio ? 'Com áudio' : item.audioUnknown ? 'Áudio a confirmar após baixar' : 'Sem áudio'}`);
       const audioAvailable = !!(item.hasAudio || item.audioUnknown) && !!state.handshake?.capabilities.mp3;
       disable('mode-mp3', !audioAvailable || !!pending);
-      disable('mode-video', !state.handshake?.capabilities.video || !!pending);
+      disable('mode-video', !state.handshake?.capabilities.video || kind === 'audio' || !!pending); text('mode-video', kindName);
       el('mode-video').setAttribute('aria-pressed', String(state.mode === 'video')); el('mode-mp3').setAttribute('aria-pressed', String(state.mode === 'mp3'));
-      hide('mp3-reason', audioAvailable); text('mp3-reason', item.hasAudio || item.audioUnknown ? 'MP3 indisponível: confira o encoder e as dependências do pacote.' : 'Este vídeo não tem áudio. MP3 indisponível.');
+      hide('mp3-reason', audioAvailable); text('mp3-reason', item.hasAudio || item.audioUnknown ? 'MP3 indisponível: confira o encoder e as dependências do pacote.' : 'Este conteúdo não tem áudio. MP3 indisponível.');
       hide('video-settings', state.mode !== 'video'); hide('mp3-settings', state.mode !== 'mp3');
       fillOptions('quality', [{ value: '', label: 'Selecione uma qualidade' }, ...item.videoChoices.map(choice => ({ value: choice.optionId, label: choiceLabel(choice) }))], state.videoOptionId);
       const choice = item.videoChoices.find(value => value.optionId === state.videoOptionId);
       const expired = new Date(state.analysis!.expiresAt).getTime() <= Date.now();
-      text('quality-note', expired ? errorLabels.ANALYSIS_EXPIRED : choice ? (choice.hasAudio ? 'Arquivo MP4 com vídeo e som.' : choice.audioUnknown ? 'Arquivo MP4. O som é confirmado durante o download.' : 'Arquivo MP4 sem som.') : item.videoChoices.length ? 'Não há qualidade conhecida até 1080p nesta lista: escolha uma opção para continuar.' : 'Nenhum formato de vídeo disponível.');
-      if (item.omittedMetadata || state.analysis!.omittedMetadata) text('quality-note', `${el('quality-note').textContent} Alguns metadados não foram fornecidos.`);
+      text('quality-note', expired ? errorLabels.ANALYSIS_EXPIRED : choice ? (isPhoto(choice.container) ? 'Arquivo original, sem conversão.' : choice.container === 'gif' ? 'Arquivo GIF, sem som.' : choice.hasAudio ? 'Arquivo MP4 com vídeo e som.' : choice.audioUnknown ? 'Arquivo MP4. O som é confirmado durante o download.' : 'Arquivo MP4 sem som.') : item.videoChoices.length ? 'Não há qualidade conhecida até 1080p nesta lista: escolha uma opção para continuar.' : 'Nenhum formato de vídeo disponível.');
+      if (item.omittedMetadata) text('quality-note', `${el('quality-note').textContent} Alguns metadados não foram fornecidos.`);
+      if (state.analysis!.omittedMetadata) text('quality-note', `${el('quality-note').textContent} Parte deste post não pôde ser lida e ficou de fora.`);
       el<HTMLSelectElement>('bitrate').value = String(state.bitrateKbps);
       hide('more-formats', !item.formatsCursor); disable('more-formats', !!pending);
       text('destination', state.destination?.label ?? 'Pasta não confirmada'); disable('choose-destination', !connected || !!pending || active);
-      disable('start', !!pending || networkBlocked || !startPayload(state)); text('start', pending === 'start' ? 'Confirmando início…' : state.mode === 'mp3' ? 'Criar MP3' : 'Salvar vídeo');
+      disable('start', !!pending || networkBlocked || !startPayload(state)); text('start', pending === 'start' ? 'Confirmando início…' : state.mode === 'mp3' ? 'Criar MP3' : `Salvar ${kind === 'gif' ? kindName : kindName.toLowerCase()}`);
     }
     const job = state.job;
     hide('job', !job && !state.pendingStartRequestId);
@@ -138,7 +141,7 @@ export function mountPopup(document: Document, options: PopupOptions): { ready: 
   cleanups.push(options.client.subscribe(message => { try { state = reduceState(state, decodeMessage(message)); render(); } catch { applyFailure(new NativeTransportError('error')); } }));
   if (options.client.subscribeState) cleanups.push(options.client.subscribeState(snapshot => {
     const sameAnalysis = state.analysis && snapshot.analysis?.analysisId === state.analysis.analysisId && snapshot.hostSessionId === state.hostSessionId;
-    state = sameAnalysis ? { ...snapshot, selectedItemId: state.selectedItemId, videoOptionId: state.videoOptionId, mode: state.mode, bitrateKbps: state.bitrateKbps } : snapshot;
+    state = sameAnalysis ? { ...snapshot, selectedItemId: state.selectedItemId, videoOptionId: state.videoOptionId, mode: state.mode, modeBeforeSound: state.modeBeforeSound, bitrateKbps: state.bitrateKbps } : snapshot;
     render();
   }));
   listen('current-tab', 'click', async () => {

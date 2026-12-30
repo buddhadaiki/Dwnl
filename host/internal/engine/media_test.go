@@ -11,11 +11,13 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"image/gif"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -579,5 +581,128 @@ func TestIncompatibleStreamsAreConvertedIntoMP4(t *testing.T) {
 				t.Fatalf("result=%+v", result)
 			}
 		})
+	}
+}
+
+func generateClip(t *testing.T, r *realRunner, args ...string) []byte {
+	t.Helper()
+	path := filepath.Join(testutil.TempDir(t), "clip.mp4")
+	args = append(append([]string{"-nostdin", "-v", "error"}, args...), "-c:v", "libx264", "-pix_fmt", "yuv420p", path)
+	if out, err := exec.Command(filepath.Join(r.bin, ports.ExecutableFile(ports.FFmpeg)), args...).CombinedOutput(); err != nil {
+		t.Fatalf("fixture generation: %v %s", err, out)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+func TestGIFIsMadeFromTheSitesMP4(t *testing.T) {
+	r := mediaRunner(t)
+	// X states no size for these clips, so neither choice has one.
+	clip := `{"id":"clip","title":"Clipe","formats":[{"format_id":"http-0","ext":"mp4","vcodec":"unknown","acodec":"none","protocol":"https"},{"format_id":"gif","ext":"gif","vcodec":"unknown","acodec":"none","protocol":"https"}]}`
+	for _, tc := range []struct {
+		name   string
+		source []string
+		frames int
+	}{
+		{"30 fps", []string{"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30", "-t", "1"}, 30},
+		// Browsers show GIF frames shorter than 20 ms for 100 ms.
+		{"60 fps", []string{"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=60", "-t", "1"}, 30},
+		{"one frame", []string{"-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30", "-frames:v", "1"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, a := postEngine(t, &postRunner{next: r, metadata: post(clip), files: map[string][]byte{"clip": generateClip(t, r, tc.source...)}})
+			if c := a.Items[0].VideoChoices; len(c) != 2 || c[0].Container != "mp4" || c[1].Container != "gif" {
+				t.Fatalf("choices=%+v", c)
+			}
+			plan := postPlan(t, a, 0, 1)
+			var stages []contracts.JobState
+			result, err := e.Execute(context.Background(), plan, func(p contracts.Progress) { stages = append(stages, p.Stage) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Format != "gif" || filepath.Base(result.Path) != "Clipe.gif" || result.VideoCodec != "gif" || result.AudioCodec != "" {
+				t.Fatalf("result=%+v", result)
+			}
+			if stages = slices.Compact(stages); !reflect.DeepEqual(stages, []contracts.JobState{contracts.StateDownloading, contracts.StateConverting, contracts.StateSaving}) {
+				t.Fatalf("stages=%v", stages)
+			}
+			file, err := os.Open(result.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			animation, err := gif.DecodeAll(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if animation.Config.Width != 160 || animation.Config.Height != 90 || len(animation.Image) != tc.frames || animation.LoopCount != 0 || slices.Min(animation.Delay) < 2 {
+				t.Fatalf("%dx%d, %d frames, loop %d, delays %v", animation.Config.Width, animation.Config.Height, len(animation.Image), animation.LoopCount, animation.Delay)
+			}
+			emptyFolders(t, plan.WorkDir)
+			if result, err = e.Execute(context.Background(), postPlan(t, a, 0, 0), nil); err != nil || result.Format != "mp4" || result.VideoCodec != "h264" {
+				t.Fatalf("MP4 of the same clip: %+v %v", result, err)
+			}
+		})
+	}
+}
+func TestGIFOutputMustMatchItsSource(t *testing.T) {
+	source := &probeStream{CodecType: "video", CodecName: "h264", Width: 160, Height: 90}
+	valid := func() mediaProbe {
+		var p mediaProbe
+		p.Format.FormatName = "gif"
+		p.Streams = []probeStream{{CodecType: "video", CodecName: "gif", Width: 160, Height: 90, Frames: "3"}}
+		return p
+	}
+	if err := validateGIF(valid(), source); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*mediaProbe){
+		"container": func(p *mediaProbe) { p.Format.FormatName = "mov,mp4,m4a,3gp,3g2,mj2" },
+		"codec":     func(p *mediaProbe) { p.Streams[0].CodecName = "h264" },
+		"size":      func(p *mediaProbe) { p.Streams[0].Width = 80 },
+		"no frames": func(p *mediaProbe) { p.Streams[0].Frames = "0" },
+		"streams":   func(p *mediaProbe) { p.Streams = append(p.Streams, probeStream{CodecType: "audio"}) },
+	} {
+		p := valid()
+		change(&p)
+		if err := validateGIF(p, source); err == nil {
+			t.Errorf("accepted wrong %s", name)
+		}
+	}
+}
+func TestSoundOfAPostIsSavedAsMP3(t *testing.T) {
+	r := mediaRunner(t)
+	for name, cover := range map[string][]string{
+		"plain": {},
+		// The picture players show for a song is a stream of its own.
+		"with a cover": {"-f", "lavfi", "-i", "color=red:size=64x64", "-map", "0:a", "-map", "1:v", "-frames:v", "1", "-c:v", "mjpeg", "-disposition:v", "attached_pic"},
+	} {
+		t.Run(name, func(t *testing.T) { soundOfAPost(t, r, cover) })
+	}
+}
+func soundOfAPost(t *testing.T, r *realRunner, cover []string) {
+	source := filepath.Join(testutil.TempDir(t), "sound.mp3")
+	args := append([]string{"-nostdin", "-v", "error", "-f", "lavfi", "-t", "2", "-i", "sine=frequency=440:sample_rate=44100"}, cover...)
+	if out, err := exec.Command(filepath.Join(r.bin, ports.ExecutableFile(ports.FFmpeg)), append(args, "-c:a", "libmp3lame", "-b:a", "64k", source)...).CombinedOutput(); err != nil {
+		t.Fatalf("fixture generation: %v %s", err, out)
+	}
+	sound, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := `{"id":"sound","title":"Som","formats":[{"format_id":"audio","ext":"mp3","vcodec":"none","acodec":"unknown","protocol":"https"}]}`
+	e, a := postEngine(t, &postRunner{next: r, metadata: post(photoEntry("photo-1", "Foto"), entry), files: map[string][]byte{"sound": sound}})
+	item := a.Items[1]
+	if len(item.VideoChoices) != 0 || !item.AudioUnknown {
+		t.Fatalf("sound item=%+v", item)
+	}
+	result, err := e.Execute(context.Background(), contracts.DownloadPlan{RequestID: "start", HostSessionID: a.HostSessionID, JobID: "job", Analysis: a, Item: item, Mode: contracts.ModeMP3, MP3BitrateKbps: 192, DestinationID: "destination", DestinationPath: testutil.TempDir(t), WorkDir: testutil.TempDir(t)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Format != "mp3" || filepath.Base(result.Path) != "Som.mp3" || result.MP3BitrateKbps != 192 {
+		t.Fatalf("result=%+v", result)
 	}
 }

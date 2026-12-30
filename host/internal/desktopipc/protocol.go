@@ -14,7 +14,7 @@ import (
 const Version = 2
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
-var methods = map[string]bool{"snapshot": true, "analyze": true, "listFormats": true, "enqueue": true, "cancel": true, "continue": true, "chooseDestination": true, "openApp": true, "openFile": true, "openFolder": true, "settings": true, "archiveHistory": true, "renameTask": true}
+var methods = map[string]bool{"snapshot": true, "analyze": true, "listFormats": true, "enqueue": true, "enqueueItems": true, "cancel": true, "continue": true, "chooseDestination": true, "openApp": true, "openFile": true, "openFolder": true, "settings": true, "archiveHistory": true, "renameTask": true}
 
 // History edits move or drop the user's records, so only the window may ask.
 var appOnly = map[string]string{"archiveHistory": "Arquive o histórico pela janela do aplicativo Dwnl.", "renameTask": "Renomeie downloads pela janela do aplicativo Dwnl."}
@@ -65,6 +65,9 @@ func Handle(ctx context.Context, h Handler, r Request) Response {
 	}
 	if err == nil && (r.Method == "enqueue" || r.Method == "cancel") {
 		result, err = compactTask(result)
+	}
+	if err == nil && r.Method == "enqueueItems" {
+		result, err = compactTasks(result)
 	}
 	response := Response{Version: Version, ID: r.ID, Result: result}
 	if err != nil {

@@ -14,6 +14,19 @@ export function qualityName(choice: VideoChoice): string {
   return `${Math.round(size)}p`;
 }
 
+// Tiles have room for the resolution only: "1080p", as the app's own chips.
+export function shortQualityName(choice: VideoChoice): string { return qualityName(choice).replace(/ (Full )?HD$/, ''); }
+
+export const isPhoto = (container?: string): boolean => container === 'jpg' || container === 'png';
+export function photoSize(choice: VideoChoice): string {
+  return choice.width && choice.height ? `${choice.width} × ${choice.height}` : 'Tamanho original';
+}
+// A photo goes by its size and file type, a .gif by its file, a video by its resolution.
+export function choiceName(choice: VideoChoice): string {
+  if (choice.container === 'gif') return 'GIF (arquivo .gif)';
+  return isPhoto(choice.container) ? `${photoSize(choice)} · ${choice.container.toUpperCase()}` : qualityName(choice);
+}
+
 // Same units as the desktop app's bytes(): binary steps, one decimal under 10.
 export function sizeName(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '';

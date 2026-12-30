@@ -181,9 +181,7 @@ func (a *App) openCompleted(ctx context.Context, id string, folder bool) error {
 			params = `/select,"` + path + `"`
 			path = filepath.Join(os.Getenv("SYSTEMROOT"), "explorer.exe")
 		} else {
-			switch strings.ToLower(filepath.Ext(path)) {
-			case ".mp4", ".webm", ".mkv", ".mp3", ".m4a", ".ogg", ".opus":
-			default:
+			if !openable(path) {
 				return errors.New("Formato não permitido para abertura")
 			}
 		}
@@ -193,6 +191,13 @@ func (a *App) openCompleted(ctx context.Context, id string, folder bool) error {
 		return shellOpen(path, params)
 	}
 	return errors.New("Download não encontrado")
+}
+func openable(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".mp4", ".webm", ".mkv", ".mp3", ".m4a", ".ogg", ".opus", ".jpg", ".png", ".gif":
+		return true
+	}
+	return false
 }
 func shellOpen(target, params string) error {
 	operation, _ := win.UTF16PtrFromString("open")

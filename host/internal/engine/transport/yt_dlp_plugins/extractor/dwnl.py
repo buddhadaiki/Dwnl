@@ -15,10 +15,12 @@ import itertools
 import ipaddress
 import json
 import math
+import os
 import re
 import socket
 import ssl
 import sys
+import threading
 import time
 import urllib.parse
 from html.parser import HTMLParser
@@ -26,12 +28,13 @@ from html.parser import HTMLParser
 from yt_dlp.cookies import YoutubeDLCookieJar
 from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.extractor.youtube import YoutubeIE
+from yt_dlp.extractor.youtube._base import INNERTUBE_CLIENTS
 from yt_dlp.extractor.instagram import InstagramIE
 from yt_dlp.extractor.tiktok import TikTokIE, TikTokVMIE
 from yt_dlp.extractor.twitter import TwitterIE
-from yt_dlp.networking.common import RequestHandler, Response, _REQUEST_HANDLERS
+from yt_dlp.networking.common import Request, RequestHandler, Response, _REQUEST_HANDLERS
 from yt_dlp.networking.exceptions import RequestError, TransportError, HTTPError
-from yt_dlp.utils import ExtractorError
+from yt_dlp.utils import ExtractorError, unescapeHTML, update_url_query
 from yt_dlp.version import __version__ as YT_DLP_VERSION
 
 __all__ = ['DwnlIE']
@@ -39,7 +42,7 @@ HOSTS = {
     'youtube': ('youtube.com', 'youtu.be', 'googlevideo.com', 'ytimg.com',
                 'youtubei.googleapis.com', 'youtube.googleapis.com'),
     'instagram': ('instagram.com', 'cdninstagram.com', 'fbcdn.net'),
-    'tiktok': ('tiktok.com', 'tiktokv.com', 'tiktokcdn.com', 'tiktokcdn-us.com',
+    'tiktok': ('tiktok.com', 'tiktokv.com', 'tiktokcdn.com', 'tiktokcdn-us.com', 'tiktokcdn-eu.com',
                'tiktokv.us', 'tiktokv.eu', 'byteoversea.com', 'ibytedtos.com', 'ibyteimg.com'),
     'x': ('x.com', 'twitter.com', 'twimg.com'),
 }
@@ -52,6 +55,10 @@ INPUT_HOSTS = {
 FORMAT_ID = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
 PROTOCOLS = {'http', 'https', 'm3u8', 'm3u8_native', 'http_dash_segments'}
 STATE = {'platform': None, 'mode': 'analyze', 'bytes': 0, 'requests': 0, 'byte_limit': None}
+# Previews are fetched by a few threads at once; everything else runs in one.
+COUNTERS = threading.Lock()
+PREVIEW = threading.local()
+PREVIEW_SECONDS, PREVIEW_THREADS, PREVIEW_BYTES = 8, 4, 2 * 1024 * 1024
 
 
 def tiktok_restricted():
@@ -465,7 +472,8 @@ class _LimitedBody(io.RawIOBase):
         if amount > 0 and (len(result) < amount or (self.reader is self.response
                 and getattr(self.response, 'isclosed', lambda: False)())):
             self.eof = True
-        STATE['bytes'] += len(result)
+        with COUNTERS:
+            STATE['bytes'] += len(result)
         if unbounded and len(result) > 32 * 1024 * 1024:
             self.close()
             raise policy_error('metadata response exceeds limit')
@@ -490,6 +498,26 @@ class _LimitedBody(io.RawIOBase):
         finally:
             self.connection.close()
             super().close()
+
+
+# X serves public posts to visitors through two addresses that expect the web
+# player's own public code, the same for everyone and hard-coded upstream. It is
+# no account credential, and it may leave through these two addresses only.
+X_PUBLIC_CODE = 'Bearer ' + TwitterIE._AUTH
+X_ACTIVATE = ('POST', 'api.x.com', '/1.1/guest/activate.json')
+X_POST = ('GET', 'x.com', '/i/api/graphql/' + TwitterIE._GRAPHQL_ENDPOINT)
+
+
+def visitor_headers(offered, method, parsed):
+    if STATE['platform'] != 'x' or offered.get('authorization') != X_PUBLIC_CODE:
+        return {}
+    address = (method, parsed.hostname, parsed.path)
+    if address == X_ACTIVATE and not parsed.query:
+        return {'Authorization': X_PUBLIC_CODE}
+    token = offered.get('x-guest-token')
+    if address == X_POST and isinstance(token, str) and re.fullmatch(r'[0-9]{1,32}', token):
+        return {'Authorization': X_PUBLIC_CODE, 'x-guest-token': token}
+    return {}
 
 
 class DwnlRH(RequestHandler):
@@ -539,8 +567,9 @@ class DwnlRH(RequestHandler):
         self._validate(request)
         url, method, data = request.url, request.method, request.data
         headers = self._get_headers(request)
+        offered = {key.lower(): value for key, value in headers.items()}
         forbidden = {'cookie', 'authorization', 'proxy-authorization', 'host', 'x-forwarded-for', 'forwarded',
-                     'accept-encoding', 'connection'}
+                     'accept-encoding', 'connection', 'x-guest-token', 'x-csrf-token'}
         headers = {key: value for key, value in headers.items() if key.lower() not in forbidden}
         # The pinned extractor supplies a UA consistent with its public client
         # and selected media headers. No browser credentials are accepted.
@@ -549,7 +578,8 @@ class DwnlRH(RequestHandler):
         headers.update({'Accept-Encoding': 'identity', 'Connection': 'close'})
         for _ in range(11):
             parsed = checked_url(url, STATE['platform'])
-            STATE['requests'] += 1
+            with COUNTERS:
+                STATE['requests'] += 1
             if STATE['requests'] > (128 if STATE['mode'] == 'analyze' else 10000):
                 raise policy_error('request count budget exceeded')
             session = getattr(self, 'tiktok_session', None)
@@ -566,7 +596,8 @@ class DwnlRH(RequestHandler):
                 connection = _PinnedConnection(parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80),
                                                min(15, self._calculate_timeout(request)), parsed.scheme == 'https')
                 target = urllib.parse.urlunsplit(('', '', parsed.path or '/', parsed.query, ''))
-                connection.request(method, target, body=data, headers=headers)
+                # Decided again on every hop, so a redirect carries neither value.
+                connection.request(method, target, body=data, headers=headers | visitor_headers(offered, method, parsed))
                 response = connection.getresponse()
                 if session is not None:
                     session.record_response(url, method, response.status)
@@ -587,7 +618,8 @@ class DwnlRH(RequestHandler):
                 if session is not None:
                     session.finish_request()
                 headers.pop('Cookie', None)
-            print('DWNL_NET ' + parsed.hostname + ' ' + str(response.status), file=sys.stderr)
+            if not getattr(PREVIEW, 'active', False):
+                print('DWNL_NET ' + parsed.hostname + ' ' + str(response.status), file=sys.stderr)
             if cookie and response.status not in ((200, 206) if cdn_cookie else (200,)):
                 response.close()
                 connection.close()
@@ -635,6 +667,34 @@ class _CookieFreeMixin:
     def _solve_challenge_and_set_cookies(self, webpage):
         raise ExtractorError('DWNL_ACCESS_RESTRICTED: anti-bot challenge; no solver is used', expected=True)
 
+    def raise_login_required(self, *args, **kwargs):
+        raise ExtractorError('DWNL_ACCESS_RESTRICTED: the site asks for an account', expected=True)
+
+
+def no_media(reason):
+    return ExtractorError('DWNL_NO_MEDIA: ' + reason, expected=True)
+
+
+def photo_format(url, width, height):
+    ext = 'png' if urllib.parse.urlsplit(url).path.lower().endswith('.png') else 'jpg'
+    # The size comes from the post; the host checks the real file.
+    size = {key: value for key, value in (('width', width), ('height', height)) if type(value) is int and value > 0}
+    return {'format_id': 'photo', 'url': url, 'ext': ext, 'vcodec': 'png' if ext == 'png' else 'mjpeg', 'acodec': 'none', **size}
+
+
+# The first client refuses videos made for kids. Upstream answers them with this
+# one since 2026.11.23, also without an account; the pinned version lacks it.
+KIDS_CLIENT = 'ios_producer'
+SKIPPED_KIDS_CLIENTS = ('web_embedded', 'tv_downgraded')
+if KIDS_CLIENT not in INNERTUBE_CLIENTS:
+    INNERTUBE_CLIENTS[KIDS_CLIENT] = {
+        **INNERTUBE_CLIENTS['visionos'],
+        'INNERTUBE_CONTEXT': {'client': {
+            'clientName': 'IOS_PRODUCER', 'clientVersion': '0.147.945', 'deviceMake': 'Apple', 'deviceModel': 'iPhone16,2',
+            'userAgent': 'com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+            'osName': 'iPhone', 'osVersion': '18.3.2.22D82', 'hl': 'en'}},
+        'INNERTUBE_CONTEXT_CLIENT_NAME': 92, 'REQUIRE_JS_PLAYER': False}
+
 
 class _YouTube(_CookieFreeMixin, YoutubeIE):
     @classmethod
@@ -654,11 +714,36 @@ class _YouTube(_CookieFreeMixin, YoutubeIE):
     def _extract_player_response(self, client, *args, **kwargs):
         # Match the pinned upstream anonymous defaults explicitly. Its retired
         # android_vr client returns 403; embedded/authenticated fallbacks stay off.
-        if client not in ('visionos', 'web'):
+        if getattr(self, '_dwnl_kids', False) and client in SKIPPED_KIDS_CLIENTS:
+            # Upstream queues these two by itself for a video made for kids. This
+            # error makes its loop go on to the next client without a request.
+            raise ExtractorError('embedded and TV clients are not used', expected=True)
+        if client not in ('visionos', 'web', KIDS_CLIENT):
             raise RequestError('DWNL_ACCESS_RESTRICTED: alternative player client is unavailable')
         result = super()._extract_player_response(client, *args, **kwargs)
         _check_player_access(result)
+        if client == 'visionos':
+            self._dwnl_refused = ((result or {}).get('playabilityStatus') or {}).get('status') in ('UNPLAYABLE', 'ERROR')
         return result
+
+    def _download_ytcfg(self, client, video_id):
+        return {} if getattr(self, '_dwnl_kids', False) and client in SKIPPED_KIDS_CLIENTS else super()._download_ytcfg(client, video_id)
+
+    def _is_for_kids(self, webpage, video_id):
+        # YouTube's own notice, not the same words in a title or description,
+        # and only when the page says that anyone may watch the video.
+        if not re.search(r'off for (?:videos|content) made for kids', webpage or ''):
+            return False
+        page = self._search_json(self._YT_INITIAL_PLAYER_RESPONSE_RE, webpage, 'initial player response', video_id, fatal=False)
+        return ((page or {}).get('playabilityStatus') or {}).get('status') == 'OK'
+
+    def _extract_player_responses(self, clients, video_id, webpage, *args, **kwargs):
+        self._dwnl_kids, self._dwnl_refused = self._is_for_kids(webpage, video_id), False
+        responses, player_url = super()._extract_player_responses(clients, video_id, webpage, *args, **kwargs)
+        if self._dwnl_kids and self._dwnl_refused:
+            extra, player_url = super()._extract_player_responses([KIDS_CLIENT], video_id, None, *args, **kwargs)
+            responses = [*responses, *extra]
+        return responses, player_url
 
     def fetch_po_token(self, *args, **kwargs):
         # No proof-of-origin provider or challenge service is invoked.
@@ -679,8 +764,49 @@ class _Instagram(_CookieFreeMixin, InstagramIE):
     def ie_key(cls):
         return InstagramIE.ie_key()
 
+    def raise_no_formats(self, *args, **kwargs):
+        raise no_media('the post has nothing to download')
+
+    def _real_extract(self, url):
+        try:
+            return super()._real_extract(url)
+        except ExtractorError as error:
+            if 'empty media response' in str(error):
+                self.raise_login_required()  # Removed, private or gated: Instagram does not say which.
+            raise
+
+    def _extract_product_media(self, product_media):
+        info = super()._extract_product_media(product_media)
+        candidates = [candidate for candidate in ((product_media.get('image_versions2') or {}).get('candidates') or [])
+                      if isinstance(candidate, dict) and isinstance(candidate.get('url'), str)]
+        if not info.get('formats') and product_media.get('media_type') == 1 and candidates:
+            # The first one is the original. Its path may say .heic or .webp for
+            # a file served as JPEG, so the name is no reason to refuse it.
+            info['formats'] = [photo_format(candidates[0]['url'], product_media.get('original_width'), product_media.get('original_height'))]
+        return info
+
+    def _extract_product(self, *args, **kwargs):
+        info = super()._extract_product(*args, **kwargs)
+        for item in info.get('entries') or [info]:
+            if str(item.get('title')).startswith('Video by '):
+                item['title'] = ('Foto de ' if _is_photo(item) else 'Vídeo de ') + item['title'].removeprefix('Video by ')
+        return info
+
+
+def _usable_slide(url):
+    try:
+        path = checked_url(url, 'tiktok').path.lower()
+    except RequestError:
+        return False
+    # These are real WebP and HEIC files, which the app does not save.
+    return not path.endswith(('.webp', '.heic', '.heif', '.avif'))
+
 
 class _TikTok(_CookieFreeMixin, TikTokIE):
+    # Photo posts too. Upstream turns any link into the /video/ page, the one
+    # that carries the post data for both kinds.
+    _VALID_URL = TikTokIE._VALID_URL.replace('/video)/', '/(?:video|photo))/')
+
     @classmethod
     def ie_key(cls):
         return TikTokIE.ie_key()
@@ -696,6 +822,36 @@ class _TikTok(_CookieFreeMixin, TikTokIE):
         # Preserve every video format and any independently sourced format.
         return [fmt for fmt in formats if not (fmt.get('format_id') == 'audio'
                 and fmt.get('vcodec') == 'none' and fmt.get('url') == music_url)]
+
+    def _parse_aweme_video_web(self, aweme_detail, webpage_url, video_id, extract_flat=False):
+        info = super()._parse_aweme_video_web(aweme_detail, webpage_url, video_id, extract_flat=extract_flat)
+        post = aweme_detail.get('imagePost')
+        if not isinstance(post, dict) or not post.get('images'):
+            if not str(info.get('title') or '').strip():
+                info['title'] = 'Vídeo de ' + str(info.get('uploader') or 'TikTok')
+            return info
+        title = next(filter(None, (str(text or '').strip() for text in (post.get('title'), info.get('title')))),
+                     'Foto de ' + str(info.get('uploader') or 'TikTok'))
+        base = {'title': title, 'http_headers': info.get('http_headers')}
+        entries = []
+        for number, image in enumerate(post['images'], 1):
+            image = image if isinstance(image, dict) else {}
+            url = next(filter(_usable_slide, (image.get('imageURL') or {}).get('urlList') or []), None)
+            # The name of the picture on the server outlives its signed address
+            # and a change of order; the position is the fallback.
+            name = re.search(r'/([A-Za-z0-9]{16,64})~', url or '')
+            identity = f'{video_id}-{name[1] if name else number}'
+            if any(entry['id'] == identity for entry in entries):
+                identity += f'-{number}'
+            entries.append({**base, 'id': identity, 'dwnl_preview': url, 'formats': [
+                photo_format(url, image.get('imageWidth'), image.get('imageHeight'))] if url else []})
+        music = aweme_detail.get('music')
+        music_url = music.get('playUrl') if isinstance(music, dict) else None
+        if isinstance(music_url, str) and music_url:
+            # Its stated length is the library track's, so none is promised.
+            entries.append({**base, 'id': f'{video_id}-sound', 'title': title[:100].rstrip() + ' (som)', 'formats': [
+                {'format_id': 'audio', 'url': self._proto_relative_url(music_url), 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'unknown'}]})
+        return {'_type': 'playlist', 'id': video_id, 'title': title, 'entries': entries}
 
     def _set_cookie(self, *args, **kwargs):
         session = STATE.get('tiktok_session')
@@ -740,6 +896,8 @@ class _TikTok(_CookieFreeMixin, TikTokIE):
             session.start_page(url)
             data, status = super()._extract_web_data_and_status(url, video_id, fatal=fatal)
             session.cdn.promote(data, status)
+            if type(status) is int and status not in (0, 10216, 10222):
+                self.raise_login_required()  # Upstream words the other two itself.
             return data, status
         except ExtractorError:
             session.cdn.close()
@@ -764,9 +922,163 @@ class _Twitter(_CookieFreeMixin, TwitterIE):
     def ie_key(cls):
         return TwitterIE.ie_key()
 
+    def raise_no_formats(self, *args, **kwargs):
+        raise no_media('the post has nothing to download')
+
+    def _call_syndication_api(self, twid):
+        # Upstream turns to it when rate limited; a refusal is final here.
+        raise RequestError('DWNL_ACCESS_RESTRICTED: the syndication route is unavailable')
+
+    def _graphql_to_legacy(self, data, twid):
+        result = ((data or {}).get('tweetResult') or {}).get('result')
+        if not isinstance(result, dict) or not result:
+            raise no_media('the post does not exist')
+        reason = str(result.get('reason') or '')
+        if 'tombstone' in result:
+            reason = str(((result['tombstone'] or {}).get('text') or {}).get('text') or '')
+        elif result.get('__typename') != 'TweetUnavailable':
+            # Upstream unwraps a post of limited visibility, but not one inside another.
+            tweet = result['tweet'] if isinstance(result.get('tweet'), dict) else result
+            for holder, key in ((tweet, 'quoted_status_result'), (tweet.get('legacy') or {}, 'retweeted_status_result')):
+                inner = (holder.get(key) or {}).get('result')
+                if isinstance(inner, dict) and isinstance(inner.get('tweet'), dict):
+                    holder[key]['result'] = inner['tweet']
+            return super()._graphql_to_legacy(data, twid)
+        if re.search(r'deleted|no longer exists|suspended|deactivated', reason, re.I):
+            raise no_media('the post was removed')
+        self.raise_login_required()
+
+    def _extract_status(self, twid):
+        status = super()._extract_status(twid)
+        # Link previews lead to other sites and spaces are not files; only a
+        # card that carries a video of its own belongs to the post. A post with
+        # media of its own is just that: no card and nothing from a quoted post.
+        card = status.get('card')
+        name = str(card.get('name')).split(':')[-1] if isinstance(card, dict) else ''
+        own = (status.get('extended_entities') or {}).get('media')
+        if own or (name not in ('amplify', 'appplayer', 'unified_card') and 'video' not in name):
+            status.pop('card', None)
+        if own:
+            status.pop('quoted_status', None)
+        found = 'card' in status
+        for source in (status, status.get('quoted_status') or {}):
+            for media in ((source.get('extended_entities') or {}).get('media') or []):
+                if not isinstance(media, dict):
+                    continue
+                found = True
+                size = media.get('original_info') or {}
+                if media.get('type') == 'photo':
+                    # Upstream lists videos only: a photo passes as one with a single variant.
+                    media['type'] = 'dwnl_photo'
+                    media['video_info'] = {'variants': [{'dwnl': 'photo', 'url': media.get('media_url_https'), 'dwnl_width': size.get('width'), 'dwnl_height': size.get('height')}]}
+                elif media.get('type') == 'animated_gif':
+                    for variant in ((media.get('video_info') or {}).get('variants') or [])[:1]:
+                        variant['dwnl'] = 'gif'
+        if not found:
+            raise no_media('the post has no photo or video')
+        text = status.get('full_text') or status.get('text') or ''
+        status['full_text'] = unescapeHTML(re.sub(r'(?:(?:^|\s+)https?://t\.co/\w+)+\s*$', '', text))
+        return status
+
+    def _extract_variant_formats(self, variant, video_id):
+        kind, url = variant.get('dwnl'), variant.get('url')
+        if kind == 'photo':
+            return ([photo_format(update_url_query(url, {'name': 'orig'}), variant.get('dwnl_width'), variant.get('dwnl_height'))] if isinstance(url, str) and url else []), {}
+        formats, subtitles = super()._extract_variant_formats(variant, video_id)
+        if kind == 'gif' and formats:
+            # X keeps these as silent clips. The host makes the .gif from the same
+            # file. The post states the size sent by the author, larger than the
+            # clip on offer, so no size is promised for either.
+            formats[0].update({'acodec': 'none', 'ext': 'mp4'})
+            formats = [formats[0], {'format_id': 'gif', 'url': formats[0]['url'], 'ext': 'gif', 'vcodec': 'unknown', 'acodec': 'none'}]
+        return formats, subtitles
+
+    def _real_extract(self, url):
+        # A link to photo 2 or video 1 of a post stands for the whole post.
+        info = super()._real_extract('https://x.com/i/status/' + self._match_id(url))
+        if info.get('_type') in ('url', 'url_transparent'):
+            raise no_media('the post only links elsewhere')
+        entries = info.get('entries')
+        for item in entries or [info]:
+            title = str(item.get('title') or '')
+            if entries:
+                title = re.sub(r' #\d+$', '', title)  # _number_titles counts the items that can be saved.
+            # A post without text would be named "Author - ".
+            item['title'] = re.sub(r' -\s*$', '', title).strip() or 'Post do X'
+        return info
+
 
 def _deny_external_download(*args, **kwargs):
     raise ExtractorError('DWNL_NETWORK_POLICY: external downloader fallback is disabled', expected=True)
+
+
+def _is_photo(item):
+    formats = item.get('formats') or []
+    return bool(formats) and all(fmt.get('ext') in ('jpg', 'png') for fmt in formats)
+
+
+def _number_titles(items):
+    # Equal names would become "name (2).jpg" on disk; the position tells more.
+    titles = [item.get('title') for item in items]
+    for number, item in enumerate(items, 1):
+        if item.get('title') and titles.count(item['title']) > 1:
+            item['title'] = item['title'][:100].rstrip() + f' #{number}'
+
+
+def _preview_url(item):
+    if item.get('dwnl_preview'):
+        return item['dwnl_preview']
+    known = [thumb for thumb in item.get('thumbnails') or [] if isinstance(thumb, dict) and isinstance(thumb.get('url'), str)]
+    # X crops its "thumb" size to a square; "small" keeps the shape.
+    small = [thumb for thumb in known if thumb.get('id') == 'small']
+    sized = sorted((thumb for thumb in known if type(thumb.get('width')) is int and thumb['width'] >= 160), key=lambda thumb: thumb['width'])
+    chosen = (small or sized or known)[:1]
+    return chosen[0]['url'] if chosen else None
+
+
+def _save_previews(downloader, items):
+    """Best effort: a preview that is late, refused or too large is just missing."""
+    waiting = [(index, url, item.get('http_headers') or {}) for index, item in enumerate(items) if (url := _preview_url(item))]
+    done, finished = {}, threading.Condition()
+    remaining = [len(waiting)]
+
+    def fetch():
+        PREVIEW.active = True
+        while True:
+            with finished:
+                if not waiting:
+                    return
+                index, url, headers = waiting.pop(0)
+            body = None
+            try:
+                response = downloader.urlopen(Request(url, headers=dict(headers), extensions={'timeout': 5}))
+                try:
+                    body = response.read(PREVIEW_BYTES + 1)
+                finally:
+                    response.close()
+            except Exception as error:
+                if 'DWNL_ACCESS_RESTRICTED' in str(error):
+                    # A refusal by the site ends all of them, not just this one.
+                    with finished:
+                        remaining[0] -= len(waiting)
+                        waiting.clear()
+            with finished:
+                if body and len(body) <= PREVIEW_BYTES:
+                    done[index] = body
+                remaining[0] -= 1
+                finished.notify_all()
+    # Daemon threads: a site that stops answering must not hold the search.
+    for _ in range(min(PREVIEW_THREADS, len(waiting))):
+        threading.Thread(target=fetch, daemon=True).start()
+    with finished:
+        finished.wait_for(lambda: not remaining[0], PREVIEW_SECONDS)
+        waiting.clear()
+        ready = dict(done)
+    if ready:
+        os.mkdir('thumbs')
+    for index, body in ready.items():
+        with open(os.path.join('thumbs', str(index)), 'xb') as preview:
+            preview.write(body)
 
 
 def _public_items(info, depth=0):
@@ -781,14 +1093,18 @@ def _public_items(info, depth=0):
         for entry in entries:
             if entry is not None:
                 result.extend(_public_items(entry, depth + 1))
+        if not result and not depth:
+            raise no_media('no item of the post can be downloaded')
         return result
     if (info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming')
             or info.get('has_drm') or info.get('availability') in ('private', 'premium_only', 'subscriber_only', 'needs_auth')):
         raise ExtractorError('DWNL_ACCESS_RESTRICTED: restricted, live or DRM media', expected=True)
-    duration = info.get('duration')
+    duration = info['duration'] = info.get('duration') or None  # Zero means unknown.
     if duration is not None and (not isinstance(duration, (int, float)) or not math.isfinite(duration) or not 0 < duration <= 21600):
         raise ExtractorError('DWNL_INVALID_SELECTION: supported duration is up to six hours', expected=True)
-    formats = info.get('formats') or ([info] if info.get('url') else [])
+    # An entry that only points elsewhere has an address but no file.
+    points = info.get('_type') in ('url', 'url_transparent')
+    formats = [] if points else info.get('formats') or ([info] if info.get('url') else [])
     print('DWNL_FORMATS count=' + str(len(formats)) + ' ' + repr([(str(f.get('format_id'))[:128], f.get('protocol'), bool(f.get('has_drm'))) for f in formats[:5]]), file=sys.stderr)
     if len(formats) > 4096:
         raise ExtractorError('DWNL_INVALID_SELECTION: format count exceeds limit', expected=True)
@@ -813,8 +1129,12 @@ def _public_items(info, depth=0):
                 item[field] = 'unknown'
     formats = [item for item in formats if not item.get('has_drm') and item.get('protocol', 'https') in PROTOCOLS
                and FORMAT_ID.fullmatch(str(item.get('format_id', '')))]
+    if not formats and depth:
+        # One unreadable item of a post does not take the others with it.
+        STATE['omitted'] = STATE.get('omitted', 0) + 1
+        return []
     if not formats:
-        raise ExtractorError('DWNL_INVALID_SELECTION: no supported public formats', expected=True)
+        raise no_media('no supported public formats')
     info['formats'] = formats
     return [info]
 
@@ -885,7 +1205,7 @@ class DwnlIE(InfoExtractor):
             return {'id': 'dwnl-private-self-test', 'title': 'Private adapter self test', 'url': url, 'ext': 'mp4'}
         if mode not in ('analyze', 'download'):
             raise ExtractorError('DWNL_INVALID_SELECTION: unsupported host operation', expected=True)
-        STATE.update(platform=platform, mode=mode, bytes=0, requests=0, byte_limit=32 * 1024 * 1024)
+        STATE.update(platform=platform, mode=mode, bytes=0, requests=0, byte_limit=32 * 1024 * 1024, omitted=0)
         if platform == 'tiktok':
             _tiktok_session(self._downloader)
         mapping = {'youtube': (_YouTube,), 'instagram': (_Instagram,),
@@ -904,10 +1224,11 @@ class DwnlIE(InfoExtractor):
         else:
             raise ExtractorError('DWNL_INVALID_SELECTION: extractor delegation limit', expected=True)
         items = _public_items(info)
+        _number_titles(items)
         fields = ('format_id', 'ext', 'vcodec', 'acodec', 'width', 'height', 'filesize', 'filesize_approx', 'abr', 'tbr', 'has_drm', 'protocol')
         metadata = {'entries': [{key: item.get(key) for key in ('id', 'title', 'duration', 'availability', 'has_drm')}
                                 | {'formats': [{key: fmt.get(key) for key in fields} for fmt in item['formats']]}
-                                for item in items]}
+                                for item in items], 'omitted': STATE['omitted']}
         encoded = json.dumps(metadata, ensure_ascii=False, allow_nan=False).encode('utf-8')
         if len(encoded) > 2 * 1024 * 1024:
             raise ExtractorError('DWNL_INVALID_SELECTION: metadata exceeds limit', expected=True)
@@ -926,7 +1247,13 @@ class DwnlIE(InfoExtractor):
             if platform == 'tiktok':
                 STATE['tiktok_session'].cdn.bind(selected_format)
             return matches[0]
-        return info
+        if len(items) > 1 or _is_photo(items[0]):
+            try:
+                _save_previews(self._downloader, items)
+            except (OSError, RuntimeError):
+                pass  # No disk space or no thread left; the items are already saved.
+        # yt-dlp fails the whole search for an entry that has no formats.
+        return items[0] if info.get('entries') is None else {**info, 'entries': items}
 
 
 # Pinned upstream paths all use this shared director. Default handlers are

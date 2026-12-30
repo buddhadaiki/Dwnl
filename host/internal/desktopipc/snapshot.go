@@ -13,9 +13,12 @@ import (
 type wireTask struct {
 	ID          string                 `json:"id"`
 	RequestID   string                 `json:"requestId"`
+	PostID      string                 `json:"postId,omitempty"`
 	URL         string                 `json:"url"`
 	Title       string                 `json:"title"`
+	Position    int                    `json:"position,omitempty"`
 	Mode        contracts.DownloadMode `json:"mode"`
+	Container   string                 `json:"container,omitempty"`
 	BitrateKbps int                    `json:"bitrateKbps,omitempty"`
 	State       string                 `json:"state"`
 	CreatedAt   string                 `json:"createdAt"`
@@ -69,6 +72,24 @@ func compactTask(value any) (any, error) {
 	}
 	task.compact()
 	return task, nil
+}
+
+// enqueueItems returns one task per item of a post.
+func compactTasks(value any) (any, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Tasks []wireTask `json:"tasks"`
+	}
+	if err = json.Unmarshal(raw, &result); err != nil {
+		return nil, err
+	}
+	for i := range result.Tasks {
+		result.Tasks[i].compact()
+	}
+	return result, nil
 }
 
 func (task *wireTask) compact() {

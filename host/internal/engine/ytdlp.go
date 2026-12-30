@@ -18,6 +18,15 @@ var (
 	h264Args = []string{"-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"}
 )
 
+// gifArgs turns the clip, given twice as input, into an endless GIF with one
+// palette for all of it. Frames less than 20 ms apart are dropped because
+// browsers show such short ones for 100 ms, which slows a 60 fps clip down.
+var gifArgs = []string{"-filter_complex", "[0:v:0]palettegen[palette];[1:v:0]select='isnan(prev_selected_t)+gte(t-prev_selected_t,0.0199)'[frames];[frames][palette]paletteuse[gif]", "-map", "[gif]", "-c:v", "gif", "-loop", "0"}
+
+func probeArgs(formats, path string) []string {
+	return []string{"-v", "error", "-protocol_whitelist", "file,pipe", "-format_whitelist", formats, "-show_format", "-show_streams", "-of", "json", path}
+}
+
 // ValidateExecSpec is defense in depth for the engine's closed subprocess
 // grammar. Browser metadata never supplies flags, executable paths, or inputs.
 func ValidateExecSpec(s ports.ExecSpec) error {
@@ -47,8 +56,13 @@ func ValidateExecSpec(s ports.ExecSpec) error {
 		if slices.Equal(a, []string{"-version"}) {
 			return nil
 		}
-		prefix := []string{"-v", "error", "-protocol_whitelist", "file,pipe", "-format_whitelist", localFormats, "-show_format", "-show_streams", "-of", "json"}
-		if len(a) != len(prefix)+1 || !slices.Equal(a[:len(prefix)], prefix) || !safeInput(a[len(prefix)]) {
+		if len(a) == 0 {
+			return bad()
+		}
+		// GIF is read only to check the one this host has just made.
+		path := a[len(a)-1]
+		ownGIF := filepath.Base(path) == "processed."+gifContainer && slices.Equal(a, probeArgs(gifContainer, path))
+		if !ownGIF && !slices.Equal(a, probeArgs(localFormats, path)) || !safeInput(path) {
 			return bad()
 		}
 		return nil
@@ -74,6 +88,7 @@ func ValidateExecSpec(s ports.ExecSpec) error {
 	if inputs == 0 {
 		return bad()
 	}
+	gif := inputs == 2 && len(a) >= len(gifArgs) && slices.Equal(a[:len(gifArgs)], gifArgs)
 	maps, audio := 0, false
 	for len(a) >= 2 && a[0] == "-map" {
 		if a[1] != "0:v:0" && a[1] != "0:a:0" && !(inputs == 2 && a[1] == "1:a:0") {
@@ -86,16 +101,18 @@ func ValidateExecSpec(s ports.ExecSpec) error {
 			return bad()
 		}
 	}
-	if maps == 0 {
+	if maps == 0 && !gif {
 		return bad()
 	}
-	encodesMP4 := false
-	if len(a) >= 2 && slices.Equal(a[:2], []string{"-c", "copy"}) {
+	outputs := []string{".mp4", ".webm", ".mkv", ".mp3"}
+	if gif {
+		a, outputs = a[len(gifArgs):], []string{".gif"}
+	} else if len(a) >= 2 && slices.Equal(a[:2], []string{"-c", "copy"}) {
 		a = a[2:]
 	} else if len(a) >= len(aacArgs) && slices.Equal(a[:len(aacArgs)], aacArgs) && audio {
-		a, encodesMP4 = a[len(aacArgs):], true
+		a, outputs = a[len(aacArgs):], []string{".mp4"}
 	} else if len(a) >= len(h264Args) && slices.Equal(a[:len(h264Args)], h264Args) {
-		a, encodesMP4 = a[len(h264Args):], true
+		a, outputs = a[len(h264Args):], []string{".mp4"}
 	} else {
 		if len(a) < 9 || !slices.Equal(a[:4], []string{"-vn", "-c:a", "libmp3lame", "-b:a"}) || (a[4] != "128k" && a[4] != "192k" && a[4] != "320k") || !slices.Equal(a[5:9], []string{"-ar", "44100", "-write_xing", "0"}) {
 			return bad()
@@ -108,7 +125,7 @@ func ValidateExecSpec(s ports.ExecSpec) error {
 	}
 	output := a[len(tail)]
 	ext := strings.ToLower(filepath.Ext(output))
-	if !filepath.IsAbs(output) || filepath.Clean(filepath.Dir(output)) != filepath.Clean(s.Dir) || !slices.Contains([]string{".mp4", ".webm", ".mkv", ".mp3"}, ext) || encodesMP4 && ext != ".mp4" {
+	if !filepath.IsAbs(output) || filepath.Clean(filepath.Dir(output)) != filepath.Clean(s.Dir) || !slices.Contains(outputs, ext) {
 		return bad()
 	}
 	return nil

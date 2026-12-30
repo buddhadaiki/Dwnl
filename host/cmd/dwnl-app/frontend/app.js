@@ -1,13 +1,15 @@
-import {activeStates, terminalStates, stateLabels, recentLimit, defaultChoice, choiceLabel, choiceParts, bytes, clock, progressPercent, errorMessage, partitionTasks, newlyFinished, listLayout, appendChoices, isVideoURL, pollDelay, capability, showExtensionCard, extensionView, retryLabel, updateView, downloadInProgress, waitingLabel, dependencySummary} from './model.mjs';
+import {activeStates, terminalStates, stateLabels, recentLimit, defaultBitrate, choiceLabel, choiceParts, itemKind, itemLabel, itemDetail, itemDefault, itemTitle, postTitle, postSelection, pickSummary, enqueueLabel, thumbnailSource, taskView, taskTitle, titleParts, postPending, retryPositions, bytes, clock, progressPercent, errorMessage, partitionTasks, newlyFinished, completionToast, listLayout, appendChoices, isVideoURL, pollDelay, capability, showExtensionCard, extensionView, retryLabel, updateView, downloadInProgress, waitingLabel, dependencySummary} from './model.mjs';
 
 const $ = id => document.getElementById(id);
-const state = {snapshot:null, analysis:null, item:null, view:'queue', analyzing:false, enqueuing:false, loadingFormats:false, requestId:null, requestKey:null, failures:0, pollTimer:null, refreshing:false, selectionVersion:0, exiting:false, archiving:false, seen:null, toastTask:null, toastTimer:null, pastedWhileAnalyzing:false, analyzeWhenReady:false, retryMode:null, extensionDismissed:false, copyTimer:null, removeId:null, removing:false, renameId:null, renaming:false, layout:null, finishing:new Set(), transition:null, landing:null};
+const state = {snapshot:null, analysis:null, ticked:new Set(), item:null, view:'queue', analyzing:false, enqueuing:false, loadingFormats:false, requestId:null, requestKey:null, failures:0, pollTimer:null, refreshing:false, selectionVersion:0, exiting:false, archiving:false, seen:null, toastTask:null, toastTimer:null, pastedWhileAnalyzing:false, analyzeWhenReady:false, retry:null, cancelingPosts:new Set(), extensionDismissed:false, copyTimer:null, removeId:null, removing:false, renameId:null, renaming:false, layout:null, finishing:new Set(), transition:null, landing:null};
 // Remembered per WebView profile; the card is a nudge, Settings always keep the steps.
 const extensionDismissKey = 'dwnl.extensionCardDismissed';
 try { state.extensionDismissed = window.localStorage.getItem(extensionDismissKey) === '1'; } catch {}
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icons = {
   video:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9.5 4.5 2.5-4.5 2.5z"/>',
+  photo:'<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m3.5 17.5 5-4.5 3.5 3 3.5-3.5 5 4.5"/>',
+  gif:'<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 10.4a2 2 0 1 0 .2 3.1v-1.4H8.8M13 10v4M16 14v-4h2M16 12.1h1.6"/>',
   mp3:'<path d="M9 18V6l11-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>',
   completed:'<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8L16.2 9.6"/>',
   failed:'<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/>',
@@ -174,7 +176,7 @@ function renderReadiness() {
   const canAnalyze = Boolean(snapshot) && state.failures === 0 && capability(snapshot, 'networkAccess');
   $('analyze-button').disabled = state.analyzing || !canAnalyze;
   $('analyze-button').textContent = state.analyzing ? 'Buscando…' : 'Buscar';
-  $('source-hint').textContent = preparing ? 'Preparando os componentes de download. Pode colar o link: a busca já funciona.' : 'YouTube, TikTok, Instagram e X. Ao colar, o vídeo é buscado na hora.';
+  $('source-hint').textContent = preparing ? 'Preparando os componentes de download. Pode colar o link: a busca já funciona.' : 'YouTube, TikTok, Instagram e X. Ao colar, a busca começa na hora.';
   // A link pasted while the app was preparing keeps the paste promise once it is ready.
   if (canAnalyze && state.analyzeWhenReady && !state.analyzing) { state.analyzeWhenReady = false; queueMicrotask(analyzeIfLink); }
   const dependencies = snapshot?.dependencies ?? [];
@@ -185,18 +187,22 @@ function renderReadiness() {
 
 // Each row has one worded way forward (the folder, starting over, or
 // cancelling what runs now); the rest are icons whose tip names the action.
-function taskActions(task) {
-  if (!terminalStates.has(task.state)) return [activeStates.has(task.state) ? {name:'cancel', label:'Cancelar', style:'outline'} : {name:'cancel', icon:'close', tip:'Cancelar'}];
+// left counts what a post still has to do, on the one row that speaks for it.
+function taskActions(task, left) {
+  if (!terminalStates.has(task.state)) return [
+    ...(left > 1 ? [{name:'cancelPost', label:state.cancelingPosts.has(task.postId) ? 'Cancelando…' : 'Cancelar os ' + left + ' itens do post', busy:state.cancelingPosts.has(task.postId)}] : []),
+    activeStates.has(task.state) ? {name:'cancel', label:'Cancelar', style:'outline'} : {name:'cancel', icon:'close', tip:'Cancelar'},
+  ];
   const remove = {name:'remove', icon:'close', tip:'Apagar do histórico'};
   if (task.state !== 'completed' || !task.completedFile) {
     const retry = retryLabel(task);
     return retry ? [{name:'retry', label:retry, icon:'retry'}, remove] : [remove];
   }
-  const media = task.mode === 'mp3' ? 'o áudio' : 'o vídeo';
+  const media = taskView(task).the;
   return [{name:'openFolder', label:'Mostrar na pasta', icon:'folder'}, {name:'openFile', icon:'play', tip:'Abrir ' + media}, {name:'rename', icon:'pencil', tip:'Renomear ' + media}, remove];
 }
-function actionButton(task, {name, label, icon: iconName, tip, style}) {
-  const attributes = ' data-action="' + name + '" data-id="' + escapeHTML(task.id) + '"' + (task.state === 'canceling' ? ' disabled' : '');
+function actionButton(task, {name, label, icon: iconName, tip, style, busy}) {
+  const attributes = ' data-action="' + name + '" data-id="' + escapeHTML(task.id) + '"' + (busy || name === 'cancel' && task.state === 'canceling' ? ' disabled' : '');
   if (label) return '<button type="button"' + (style ? ' class="' + style + '"' : '') + attributes + '>' + (iconName ? icon(iconName) : '') + escapeHTML(label) + '</button>';
   return '<button type="button" class="icon-only"' + attributes + ' data-tip="' + escapeHTML(tip) + '" aria-label="' + escapeHTML(tip) + '">' + icon(iconName) + '</button>';
 }
@@ -205,24 +211,30 @@ function actionButton(task, {name, label, icon: iconName, tip, style}) {
 // hovered or focused buttons survive each refresh.
 // The running download is tinted and leads with its percentage; waiting rows
 // name their place in the line.
-function updateRow(row, task, status) {
-  const signature = JSON.stringify([task, status]);
+function updateRow(row, task, status, left) {
+  const signature = JSON.stringify([task, status, left, state.cancelingPosts.has(task.postId)]);
   if (row.dataset.signature === signature) return;
   row.dataset.signature = signature;
   const active = activeStates.has(task.state);
   row.className = 'task ' + task.state + (active ? ' active' : '');
-  const kind = terminalStates.has(task.state) ? task.state : task.mode === 'mp3' ? 'mp3' : 'video';
+  const view = taskView(task);
+  const kind = terminalStates.has(task.state) ? task.state : view.icon;
   if (row.dataset.icon !== kind) { row.querySelector('.task-icon').innerHTML = icon(kind); row.dataset.icon = kind; }
-  const title = task.title || task.url || 'Vídeo';
-  row.querySelector('.task-title').textContent = title;
-  row.querySelector('.task-title').title = title;
+  const heading = row.querySelector('.task-title');
+  heading.title = taskTitle(task);
+  const [title, mark] = titleParts(task);
+  heading.replaceChildren(...[title, mark].filter(Boolean).map(text => {
+    const part = document.createElement('span');
+    part.textContent = text;
+    return part;
+  }));
   const percent = progressPercent(task.progress);
   const percentLabel = row.querySelector('.task-percent');
   percentLabel.hidden = !active || percent === null;
   percentLabel.textContent = active && percent !== null ? Math.round(percent) + '%' : '';
   const received = bytes(task.progress?.completedBytes), total = bytes(task.progress?.totalBytes);
   const size = task.state === 'completed' ? bytes(task.completedFile?.sizeBytes) : received && total ? received + ' de ' + total : received;
-  const meta = [status, task.mode === 'mp3' ? 'MP3' : 'MP4', size].filter(Boolean);
+  const meta = [status, view.format, size].filter(Boolean);
   row.querySelector('.task-meta').innerHTML = meta.map((text, index) => '<span' + (index === 0 ? ' class="task-status"' : '') + '>' + escapeHTML(text) + '</span>').join('');
   const progress = row.querySelector('.progress');
   progress.hidden = !active;
@@ -233,8 +245,8 @@ function updateRow(row, task, status) {
   const error = row.querySelector('.task-error');
   error.textContent = task.error ? errorMessage(task.error) : '';
   error.hidden = !task.error;
-  const actions = taskActions(task);
-  const actionKey = actions.map(a => a.name + ':' + (a.tip ?? '')).join() + (task.state === 'canceling' ? ':busy' : '');
+  const actions = taskActions(task, left);
+  const actionKey = actions.map(a => a.name + ':' + (a.tip ?? a.label)).join() + (task.state === 'canceling' ? ':busy' : '');
   if (row.dataset.actions !== actionKey) {
     row.dataset.actions = actionKey;
     row.querySelector('.task-actions').innerHTML = actions.map(a => actionButton(task, a)).join('');
@@ -243,6 +255,7 @@ function updateRow(row, task, status) {
 
 function renderList(container, tasks) {
   const rows = new Map([...container.children].map(row => [row.dataset.id, row]));
+  const posts = new Set();
   tasks.forEach((task, index) => {
     let row = rows.get(task.id);
     rows.delete(task.id);
@@ -253,7 +266,9 @@ function renderList(container, tasks) {
       if (task.id === state.landing) row.style.setProperty('--vt-class', 'landing');
       row.innerHTML = '<span class="task-icon"></span><div class="task-body"><div class="task-head"><h3 class="task-title"></h3><span class="task-percent" hidden></span></div><div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" hidden><div class="progress-fill"></div></div><p class="task-meta"></p><p class="task-error" hidden></p></div><div class="task-actions"></div>';
     }
-    updateRow(row, task, waitingLabel(tasks, task));
+    const left = posts.has(task.postId) ? 0 : postPending(tasks, task.postId).length;
+    if (left) posts.add(task.postId);
+    updateRow(row, task, waitingLabel(tasks, task), left);
     if (state.finishing.has(task.id)) settleIcon(row.querySelector('.task-icon'));
     if (container.children[index] !== row) container.insertBefore(row, container.children[index] ?? null);
   });
@@ -316,9 +331,9 @@ function renderTasks() {
   state.layout = listLayout(state.snapshot, state.view);
 }
 
-function showToast(task) {
-  state.toastTask = task.id;
-  $('toast-title').textContent = task.title || 'Vídeo';
+function showToast({id, text}) {
+  state.toastTask = id;
+  $('toast-title').textContent = text;
   $('toast').classList.remove('leaving');
   $('toast').hidden = false;
   clearTimeout(state.toastTimer);
@@ -338,48 +353,142 @@ function currentChoice() {
   return state.item?.videoChoices?.find(c => c.optionId === picked('quality'));
 }
 
-function updateSelection() {
-  $('selection').hidden = !state.analysis || !state.item;
-  $('enqueue-button').hidden = !state.analysis || !state.item;
-  // With a video found, its options take the hint's place.
-  $('source-hint').hidden = Boolean(state.analysis && state.item);
-  // Once a video is found, Baixar is the one primary action; Buscar steps back.
-  $('analyze-button').classList.toggle('primary', !state.item);
-  if (!state.item) return;
-  const mp3 = mode() === 'mp3';
-  $('quality-field').hidden = mp3;
-  $('bitrate-field').hidden = !mp3;
-  $('more-formats').hidden = mp3 || !state.item.formatsCursor;
-  $('more-formats').disabled = state.loadingFormats;
-  $('more-formats').textContent = state.loadingFormats ? 'Carregando…' : 'Mostrar mais qualidades';
-  const videoAvailable = Boolean(capability(state.snapshot, 'video') && state.item.videoChoices?.length);
-  const mp3Available = Boolean(capability(state.snapshot, 'mp3') && (state.item.hasAudio || state.item.audioUnknown));
-  // A search can finish before the app is ready; the queue opens right after.
-  const preparing = state.snapshot?.readiness === 'preparing';
-  $('mode-video').disabled = !videoAvailable;
-  $('mode-mp3').disabled = !mp3Available;
-  $('enqueue-button').disabled = state.enqueuing || preparing || !(mp3 ? mp3Available : videoAvailable && currentChoice()) || !state.snapshot?.destination?.destinationId || state.failures > 0;
-  $('enqueue-label').textContent = state.enqueuing ? 'Adicionando…' : 'Baixar';
-  const choice = currentChoice();
-  $('format-hint').textContent = preparing ? 'Preparando os componentes de download. Baixar libera em instantes.' : mp3 ? (mp3Available ? '' : 'Áudio indisponível para este vídeo.') : !videoAvailable ? 'Nenhuma qualidade de vídeo disponível.' : choice && !choice.hasAudio ? (choice.audioUnknown ? 'O som será confirmado durante o download.' : 'Este vídeo não tem som.') : '';
+// An item can be ticked when it has something to save and the app can save it now.
+function usable(item) {
+  const [pick] = postSelection([item], new Set([item.itemId]));
+  return Boolean(pick && capability(state.snapshot, pick.mode));
+}
+function tickedNow() {
+  return new Set(state.analysis.items.filter(item => state.ticked.has(item.itemId) && usable(item)).map(item => item.itemId));
 }
 
-function selectItem() {
-  state.item = state.analysis.items.find(item => item.itemId === $('item-select').value) || state.analysis.items[0];
-  if (!state.item) { updateSelection(); return; }
-  $('media-title').textContent = state.item.title || 'Vídeo sem título';
-  $('media-meta').textContent = [new URL(state.analysis.sourceUrl).hostname.replace(/^www\./, ''), clock(state.item.durationSeconds)].filter(Boolean).join(' · ');
-  renderChoices(defaultChoice(state.item.videoChoices));
-  const videoAvailable = capability(state.snapshot, 'video') && state.item.videoChoices.length;
-  const mp3Available = capability(state.snapshot, 'mp3') && (state.item.hasAudio || state.item.audioUnknown);
-  setMode(state.retryMode === 'mp3' && mp3Available || !videoAvailable ? 'mp3' : 'video');
+// A photo and a silent GIF have no sound to offer: their files are the only choice.
+function filesOnly(item) {
+  const kind = itemKind(item);
+  return kind === 'photo' || kind === 'gif' && !item.hasAudio && !item.audioUnknown;
+}
+
+function updateSelection() {
+  const analysis = state.analysis;
+  $('selection').hidden = !analysis;
+  $('enqueue-button').hidden = !analysis;
+  // With something found, its options take the hint's place.
+  $('source-hint').hidden = Boolean(analysis);
+  // Once a link is found, Baixar is the one primary action; Buscar steps back.
+  $('analyze-button').classList.toggle('primary', !analysis);
+  if (!analysis) return;
+  const items = analysis.items, post = items.length > 1;
+  const ticked = post ? tickedNow() : new Set([items[0].itemId]);
+  // One item has its own options; several follow the summary.
+  const item = ticked.size === 1 ? items.find(i => ticked.has(i.itemId)) : null;
+  if (item !== state.item) selectItem(item);
+  $('media-meta').textContent = [new URL(analysis.sourceUrl).hostname.replace(/^www\./, ''), clock(item?.durationSeconds)].filter(Boolean).join(' · ');
+  // A search can finish before the app is ready; the queue opens right after.
+  const preparing = state.snapshot?.readiness === 'preparing';
+  const preparingText = 'Preparando os componentes de download. Baixar libera em instantes.';
+  if (post) {
+    const usableItems = items.filter(usable);
+    $('post-items').querySelectorAll('input').forEach((input, index) => {
+      input.disabled = !usableItems.includes(items[index]);
+      input.checked = ticked.has(items[index].itemId);
+    });
+    $('tick-all').disabled = !usableItems.length;
+    $('tick-all').textContent = usableItems.length && ticked.size === usableItems.length ? 'Desmarcar todos' : 'Marcar todos';
+    $('post-summary').hidden = Boolean(item);
+    $('post-summary').textContent = !usableItems.length ? 'Nada deste post pode ser baixado agora.' : !ticked.size ? 'Marque pelo menos um item.' : preparing ? preparingText : pickSummary(items, ticked);
+  }
+  $('pick').hidden = !item;
+  let ready = ticked.size > 1;
+  if (item) {
+    const kind = itemKind(item), mp3 = mode() === 'mp3';
+    const videoAvailable = Boolean(capability(state.snapshot, 'video') && item.videoChoices?.length);
+    const mp3Available = Boolean(capability(state.snapshot, 'mp3') && (item.hasAudio || item.audioUnknown));
+    const silent = filesOnly(item);
+    $('mode-label').hidden = $('mode-field').hidden = silent;
+    $('quality-label').textContent = !silent ? 'Qualidade' : kind === 'photo' ? 'Tamanho' : 'Formato';
+    $('quality-field').hidden = mp3;
+    $('bitrate-field').hidden = !mp3;
+    $('more-formats').hidden = mp3 || !item.formatsCursor;
+    $('more-formats').disabled = state.loadingFormats;
+    $('more-formats').textContent = state.loadingFormats ? 'Carregando…' : 'Mostrar mais qualidades';
+    $('mode-video').disabled = !videoAvailable;
+    $('mode-mp3').disabled = !mp3Available;
+    const choice = currentChoice();
+    ready = Boolean(mp3 ? mp3Available : videoAvailable && choice);
+    $('format-hint').textContent = preparing ? preparingText : mp3 ? (mp3Available ? '' : kind === 'audio' ? 'Este som não pode ser baixado agora.' : 'Áudio indisponível para este vídeo.') : !videoAvailable ? (kind === 'photo' ? 'Esta foto não pode ser baixada agora.' : 'Nenhuma qualidade de vídeo disponível.') : silent || !choice || choice.hasAudio ? '' : choice.audioUnknown ? 'O som será confirmado durante o download.' : 'Este vídeo não tem som.';
+  }
+  $('enqueue-button').disabled = state.enqueuing || preparing || !ready || !state.snapshot?.destination?.destinationId || state.failures > 0;
+  $('enqueue-label').textContent = state.enqueuing ? 'Adicionando…' : enqueueLabel(items, ticked);
+}
+
+// What the search found: a post with several items opens as tiles, all ticked
+// unless a retry only owes some; anything else opens at its own options. A post
+// with fewer items than it had lost some, so the places a retry knows may now be
+// other items: the person picks.
+function openSelection() {
+  const items = state.analysis.items, post = items.length > 1;
+  const asked = state.retry?.positions, changed = asked && items.length < state.retry.last;
+  const owed = items.filter((item, index) => asked?.has(index + 1) && !changed && usable(item));
+  state.item = null;
+  state.ticked = new Set((asked && post ? owed : items).map(item => item.itemId));
+  if (asked && !owed.length) notice('analysis-error', changed ? 'Este post mudou desde a primeira busca. Confira o que falta antes de baixar.' : 'O item que faltava não pode ser baixado agora.');
+  $('media-title').textContent = post ? postTitle(items) : itemTitle(items[0]);
+  const photo = !post && itemKind(items[0]) === 'photo';
+  $('media-thumb').hidden = !photo;
+  $('media-thumb').replaceChildren(...(photo ? [preview(items[0])] : []));
+  $('post-field').hidden = !post;
+  $('post-count').textContent = items.length + ' itens neste post';
+  $('post-items').replaceChildren(...(post ? items.map(tile) : []));
+  $('post-omitted').hidden = !state.analysis.omittedMetadata;
   updateSelection();
+  // The list starts at its top, or at the first item a retry owes.
+  const list = $('post-items'), first = owed.length && list.querySelector('input:checked');
+  list.scrollTop = first ? first.parentElement.offsetTop - list.offsetTop - 4 : 0;
+}
+
+// The app's own preview, or the kind's icon when there is none or it is broken.
+function preview(item) {
+  const holder = document.createElement('template');
+  holder.innerHTML = icon({audio:'mp3'}[itemKind(item)] ?? itemKind(item));
+  const placeholder = holder.content.firstChild, source = thumbnailSource(item);
+  if (!source) return placeholder;
+  const image = document.createElement('img');
+  image.alt = '';
+  image.addEventListener('error', () => image.replaceWith(placeholder));
+  image.src = source;
+  return image;
+}
+
+function tile(item, index) {
+  const element = document.createElement('label');
+  element.className = 'tile';
+  element.innerHTML = '<input type="checkbox"><span class="thumb"></span><b></b><small></small>';
+  const [input, thumb, name, detail] = element.children;
+  name.textContent = itemLabel(item, index + 1);
+  detail.textContent = itemDetail(item);
+  input.value = item.itemId;
+  input.setAttribute('aria-label', name.textContent + ', ' + detail.textContent);
+  thumb.append(preview(item));
+  return element;
+}
+
+// The options of the one item that goes. A retry brings back what was asked for.
+function selectItem(item) {
+  state.item = item;
+  if (!item) return;
+  const {items} = state.analysis, retry = state.retry;
+  const again = retry && (items.length === 1 || items[retry.position - 1] === item) ? retry : null;
+  const choice = again?.container === 'gif' && item.videoChoices.find(c => c.container === 'gif') || itemDefault(item);
+  renderChoices(choice?.optionId);
+  const videoAvailable = capability(state.snapshot, 'video') && item.videoChoices?.length;
+  const mp3Available = capability(state.snapshot, 'mp3') && (item.hasAudio || item.audioUnknown);
+  setMode(!filesOnly(item) && (again?.mode === 'mp3' && mp3Available || !videoAvailable) ? 'mp3' : 'video');
 }
 
 // Each quality is a chip: the resolution, then its size; the full label is the tip.
 function renderChoices(selected) {
   $('quality-field').innerHTML = (state.item.videoChoices || []).map(choice => {
-    const {name, detail} = choiceParts(choice);
+    const {name, detail} = choiceParts(choice, itemKind(state.item));
     return '<label class="chip" title="' + escapeHTML(choiceLabel(choice)) + '"><input type="radio" name="quality" value="' + escapeHTML(choice.optionId) + '"' + (choice.optionId === selected ? ' checked' : '') + '><span><b>' + escapeHTML(name) + '</b><small>' + escapeHTML(detail) + '</small></span></label>';
   }).join('');
 }
@@ -394,21 +503,19 @@ async function analyze(event) {
   state.analysis = null;
   state.item = null;
   notice('analysis-error', null);
-  notice('analysis-status', 'Buscando informações do vídeo…');
+  notice('analysis-status', 'Buscando vídeos e fotos…');
   renderReadiness();
   try {
     const analysis = await call('analyze', {url}, 120000);
     if (version !== state.selectionVersion) return;
-    if (!analysis?.items?.length) throw new Error('Nenhum vídeo individual foi encontrado neste link.');
+    if (!analysis?.items?.length) throw new Error('Nenhum vídeo ou foto foi encontrado neste link.');
     // The options open where the progress line was, and the lists glide down.
     let shown = false;
     await animate('list', () => {
       if (version !== state.selectionVersion) return;
       state.analysis = analysis;
       notice('analysis-status', null);
-      $('item-field').hidden = analysis.items.length <= 1;
-      $('item-select').innerHTML = analysis.items.map(item => '<option value="' + escapeHTML(item.itemId) + '">' + escapeHTML(item.title || 'Vídeo') + '</option>').join('');
-      selectItem();
+      openSelection();
       shown = true;
     });
     if (shown) $('enqueue-button').focus({preventScroll:true});
@@ -433,17 +540,23 @@ async function pasteLink() {
   let text = '';
   try { text = await (window.runtime?.ClipboardGetText?.() ?? navigator.clipboard?.readText?.()) ?? ''; } catch {}
   text = text.trim();
-  if (!isVideoURL(text)) { $('source-url').focus(); notice('analysis-error', text ? 'A área de transferência não contém um link de vídeo.' : 'Não foi possível ler a área de transferência. Use Ctrl+V no campo do link.'); return; }
+  if (!isVideoURL(text)) { $('source-url').focus(); notice('analysis-error', text ? 'A área de transferência não contém um link.' : 'Não foi possível ler a área de transferência. Use Ctrl+V no campo do link.'); return; }
   $('source-url').value = text;
   $('source-url').dispatchEvent(new Event('input'));
   analyzeIfLink();
 }
 
 async function enqueue() {
-  if (state.enqueuing || $('enqueue-button').disabled || !state.analysis || !state.item) return;
-  const payload = {analysisId:state.analysis.analysisId,itemId:state.item.itemId,mode:mode(),destinationId:state.snapshot.destination.destinationId};
-  if (payload.mode === 'mp3') payload.bitrateKbps = Number(picked('bitrate'));
-  else payload.videoOptionId = picked('quality');
+  if (state.enqueuing || $('enqueue-button').disabled || !state.analysis) return;
+  const method = state.item ? 'enqueue' : 'enqueueItems';
+  const payload = {analysisId:state.analysis.analysisId,destinationId:state.snapshot.destination.destinationId};
+  if (!state.item) payload.items = postSelection(state.analysis.items, tickedNow(), defaultBitrate);
+  else {
+    payload.itemId = state.item.itemId;
+    payload.mode = mode();
+    if (payload.mode === 'mp3') payload.bitrateKbps = Number(picked('bitrate'));
+    else payload.videoOptionId = picked('quality');
+  }
   const key = JSON.stringify(payload);
   // A retry after an ambiguous timeout must reuse the same idempotency key.
   if (key !== state.requestKey) { state.requestKey = key; state.requestId = crypto.randomUUID(); }
@@ -453,19 +566,23 @@ async function enqueue() {
   updateSelection();
   const media = $('selection').querySelector('.media');
   try {
-    const task = await call('enqueue',payload);
+    const answer = await call(method,payload);
+    const task = method === 'enqueueItems' ? answer?.tasks?.[0] : answer;
     state.analysis = null; state.item = null;
     $('source-url').value = '';
     $('source-url').focus({preventScroll:true});
-    // The chosen video's title travels down into the queue and becomes its row.
+    // The chosen title travels down into the queue and becomes its row.
     if (task?.id && ![...document.querySelectorAll('.task')].some(row => row.dataset.id === task.id)) {
       state.landing = task.id;
       media.style.setProperty('--vt', transitionName(task.id));
       media.style.setProperty('--vt-class', 'landing');
     }
     await refresh();
-  } catch (error) { notice('analysis-error',error); }
-  finally {
+  } catch (error) {
+    notice('analysis-error',error);
+    // Under a long post the button is far below the message.
+    $('analysis-error').scrollIntoView?.({block:'nearest'});
+  } finally {
     // The marks stay until the transition has captured the new row.
     const unmark = () => {
       media.style.removeProperty('--vt');
@@ -509,7 +626,7 @@ async function refresh() {
     if (!snapshot || !Array.isArray(snapshot.tasks)) throw new Error('O aplicativo retornou um estado de fila inválido.');
     // The first snapshot only records states; tasks finished before it are not news.
     const finished = state.seen ? newlyFinished(state.seen, snapshot.tasks) : [];
-    const completed = finished.filter(task => task.state === 'completed');
+    const toast = state.seen && completionToast(state.seen, snapshot.tasks);
     state.seen = new Map(snapshot.tasks.map(task => [task.id, task.state]));
     const render = () => {
       state.snapshot = snapshot;
@@ -520,7 +637,7 @@ async function refresh() {
       renderTasks();
       renderExtension();
       state.finishing.clear();
-      if (completed.length) showToast(completed.at(-1));
+      if (toast) showToast(toast);
     };
     // Progress repaints in place; only rows arriving, leaving or changing shape animate.
     await (state.layout && listLayout(snapshot, state.view) !== state.layout ? animate('list', render) : render());
@@ -544,13 +661,23 @@ async function action(button, method, payload = {}) {
 $('analyze-form').addEventListener('submit',analyze);
 $('enqueue-button').addEventListener('click',enqueue);
 $('more-formats').addEventListener('click',loadMore);
-$('item-select').addEventListener('change',selectItem);
+$('post-items').addEventListener('change',event => {
+  const {value, checked} = event.target;
+  if (checked) state.ticked.add(value); else state.ticked.delete(value);
+  updateSelection();
+});
+$('tick-all').addEventListener('click',() => {
+  if (!state.analysis) return;
+  const ids = state.analysis.items.filter(usable).map(item => item.itemId);
+  state.ticked = new Set(tickedNow().size === ids.length ? [] : ids);
+  updateSelection();
+});
 for (const input of document.querySelectorAll('input[name="mode"]')) input.addEventListener('change',updateSelection);
 $('quality-field').addEventListener('change',updateSelection);
 $('source-url').addEventListener('input',() => {
   state.selectionVersion++;
   state.analyzeWhenReady = false;
-  state.retryMode = null;
+  state.retry = null;
   if (state.analysis) { state.analysis = null; state.item = null; updateSelection(); notice('analysis-status',null); }
 });
 $('source-url').addEventListener('paste',() => setTimeout(analyzeIfLink,0));
@@ -570,6 +697,7 @@ for (const list of ['task-list','recent-list']) $(list).addEventListener('click'
   if (name === 'remove') openRemove(id);
   else if (name === 'rename') openRename(id);
   else if (name === 'retry') retryTask(id);
+  else if (name === 'cancelPost') cancelPost(id);
   else action(button,name,{id});
 });
 $('toast-folder').addEventListener('click',() => { const id = state.toastTask; hideToast(); if (id) action($('toast-folder'),'openFolder',{id}); });
@@ -694,7 +822,8 @@ $('archive-confirm').addEventListener('click', async () => {
   $('archive-confirm').textContent = 'Limpando…';
   notice('archive-error',null);
   try {
-    const result = await call('archiveHistory',{});
+    // Each record gets its own receipt on disk: 200 of them took up to 40 s.
+    const result = await call('archiveHistory',{},130000);
     if (!Number.isInteger(result?.archived) || result.archived < 0) throw new Error('Não foi possível confirmar a limpeza. Confira a lista antes de repetir.');
     notice('history-status',result.archived === 1 ? '1 registro removido da lista. O arquivo continua na pasta.' : result.archived + ' registros removidos da lista. Os arquivos continuam na pasta.');
     await closeDialog($('archive-dialog'));
@@ -711,8 +840,26 @@ $('archive-confirm').addEventListener('click', async () => {
 
 const findTask = id => state.snapshot?.tasks?.find(task => task.id === id);
 
+// Waiting items go one by one, the running one last: ending it first would start
+// the next of the same post.
+async function cancelPost(id) {
+  const postId = findTask(id)?.postId;
+  if (!postId || state.cancelingPosts.has(postId)) return;
+  state.cancelingPosts.add(postId);
+  notice('global-error',null);
+  renderTasks();
+  let failure = null;
+  try { for (const task of postPending(state.snapshot.tasks, postId)) await call('cancel',{id:task.id}); }
+  catch (error) { failure = error; }
+  state.cancelingPosts.delete(postId);
+  await refresh();
+  renderTasks();
+  if (failure) notice('global-error',failure);
+}
+
 // A failed or canceled download starts over in the composer: a fresh analysis
-// shows the qualities available now, and an MP3 stays an MP3 at its bitrate.
+// shows the qualities available now, and an MP3 stays an MP3 at its bitrate. An
+// item of a post brings back everything the post still owes.
 async function retryTask(id) {
   const task = findTask(id);
   if (!retryLabel(task)) return;
@@ -724,7 +871,9 @@ async function retryTask(id) {
   const input = $('source-url');
   input.value = task.url;
   input.dispatchEvent(new window.Event('input'));
-  state.retryMode = task.mode;
+  const {tasks} = state.snapshot;
+  const last = Math.max(...tasks.filter(t => t.url === task.url).map(t => t.position ?? 0));
+  state.retry = {mode:task.mode, container:task.container, position:task.position, positions:retryPositions(tasks, task), last};
   const bitrate = task.mode === 'mp3' && task.bitrateKbps && $('bitrate-' + task.bitrateKbps);
   if (bitrate) bitrate.checked = true;
   input.focus({preventScroll:true});
@@ -766,7 +915,7 @@ function openRename(id) {
   const task = findTask(id);
   if (!task) return;
   state.renameId = id;
-  $('rename-title').textContent = task.mode === 'mp3' ? 'Renomear áudio' : 'Renomear vídeo';
+  $('rename-title').textContent = 'Renomear ' + taskView(task).name;
   $('rename-input').value = task.title || '';
   notice('rename-error',null);
   $('rename-dialog').showModal();

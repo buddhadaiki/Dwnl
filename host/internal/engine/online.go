@@ -37,7 +37,7 @@ var onlineStaticArgs = []string{"--ignore-config", "--no-config-locations", "--n
 
 func onlineArgs(dir, bin string) []string {
 	a := append([]string{}, onlineStaticArgs...)
-	a = append(a, "deno:"+filepath.Join(bin, ports.ExecutableFile(ports.Deno)), "--plugin-dirs", filepath.Join(dir, "plugins"), "--use-extractors", "^Dwnl$", "--extractor-args", "twitter:api=syndication", "--extractor-args", "youtube:player_client=visionos,web;fetch_pot=never", "--downloader", "native", "--fixup", "never", "--no-playlist", "--socket-timeout", "15", "--retries", "1", "--fragment-retries", "1", "--concurrent-fragments", "1", "--max-filesize", "5G", "--newline", "--progress-template", "download:DWNL_PROGRESS %(progress.downloaded_bytes)s %(progress.total_bytes)s")
+	a = append(a, "deno:"+filepath.Join(bin, ports.ExecutableFile(ports.Deno)), "--plugin-dirs", filepath.Join(dir, "plugins"), "--use-extractors", "^Dwnl$", "--extractor-args", "twitter:api=graphql", "--extractor-args", "youtube:player_client=visionos,web;fetch_pot=never", "--downloader", "native", "--fixup", "never", "--no-playlist", "--socket-timeout", "15", "--retries", "1", "--fragment-retries", "1", "--concurrent-fragments", "1", "--max-filesize", "5G", "--newline", "--progress-template", "download:DWNL_PROGRESS %(progress.downloaded_bytes)s %(progress.total_bytes)s")
 	return a
 }
 
@@ -157,6 +157,9 @@ func (e *Engine) extractorRun(ctx context.Context, dir, mode, source, format str
 		if strings.Contains(value, "DWNL_ACCESS_RESTRICTED:") || strings.Contains(value, "Sign in") || strings.Contains(value, "login required") {
 			failure = contracts.AccessRestricted
 		}
+		if strings.Contains(value, "DWNL_NO_MEDIA:") {
+			failure = contracts.NoMedia
+		}
 		if strings.Contains(value, "DWNL_INVALID_SELECTION:") || strings.Contains(value, "Requested format is not available") {
 			failure = contracts.InvalidSelection
 		}
@@ -213,10 +216,12 @@ func readExtractorMetadata(dir string) ([]byte, error) {
 	return raw, nil
 }
 
-func (e *Engine) fetchOnlineMetadata(ctx context.Context, source, parent string) ([]byte, error) {
+// fetchOnlineMetadata returns the adapter's report and its items, with the
+// previews that exist only until the analysis folder is removed.
+func (e *Engine) fetchOnlineMetadata(ctx context.Context, source, parent string) ([]byte, []contracts.MediaItem, error) {
 	dir, cleanup, err := e.onlineWork(parent)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cleanupSafe := true
 	defer func() {
@@ -228,9 +233,18 @@ func (e *Engine) fetchOnlineMetadata(ctx context.Context, source, parent string)
 	defer cancel()
 	if err = e.extractorRun(limited, dir, "dwnl:mode=analyze", source, "", nil); err != nil {
 		cleanupSafe = !isCancelFailure(err)
-		return nil, err
+		return nil, nil, err
 	}
-	return readExtractorMetadata(dir)
+	raw, err := readExtractorMetadata(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	items, err := ParseMetadata(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	attachThumbnails(ctx, dir, items)
+	return raw, items, nil
 }
 
 // audioFormat is the MP3 source: the best audio-only track, else the best
@@ -242,7 +256,7 @@ func audioFormat(formats []extractedFormat) string {
 	best := ""
 	rate := -1.0
 	for _, f := range formats {
-		if !f.DRM && hasCodec(f.ACodec) && hasCodec(f.VCodec) && audioRate(f) > rate {
+		if !f.DRM && !f.image() && hasCodec(f.ACodec) && hasCodec(f.VCodec) && audioRate(f) > rate {
 			best = f.ID
 			rate = audioRate(f)
 		}
@@ -258,11 +272,7 @@ func (e *Engine) analyzeOnline(ctx context.Context, raw string) (contracts.Analy
 	if !filepath.IsAbs(e.config.PrivateBinDir) || !filepath.IsAbs(e.config.AnalysisRoot) {
 		return contracts.Analysis{}, protocolError(contracts.NetworkPolicyBlocked, "The private extractor adapter is not configured in this host.")
 	}
-	data, err := e.fetchOnlineMetadata(ctx, canonical, e.config.AnalysisRoot)
-	if err != nil {
-		return contracts.Analysis{}, err
-	}
-	items, err := ParseMetadata(data)
+	data, items, err := e.fetchOnlineMetadata(ctx, canonical, e.config.AnalysisRoot)
 	if err != nil {
 		return contracts.Analysis{}, err
 	}
@@ -314,7 +324,7 @@ func (e *Engine) analyzeOnline(ctx context.Context, raw string) (contracts.Analy
 		}
 		online.Items[item.ItemID] = remote
 	}
-	analysis := contracts.Analysis{AnalysisID: newID(), HostSessionID: e.config.HostSessionID, SourceURL: canonical, ExpiresAt: time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339), Items: items}
+	analysis := contracts.Analysis{AnalysisID: newID(), HostSessionID: e.config.HostSessionID, SourceURL: canonical, ExpiresAt: time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339), Items: items, OmittedMetadata: root.Omitted > 0}
 	return e.remember(localAnalysis{analysis: analysis, online: online}), nil
 }
 
@@ -433,6 +443,17 @@ func (e *Engine) downloadOnline(ctx context.Context, stored localAnalysis, choic
 			cleanup()
 			return stored, nil, protocolError(contracts.InvalidOutput, "The media exceeds the five GiB job limit.")
 		}
+		if choice != nil && photoContainer(choice.Container) {
+			// The listed size comes from the page and may differ from the file.
+			container, _, _, err := verifyPhoto(ctx, path)
+			if err != nil {
+				cleanup()
+				return stored, nil, err
+			}
+			stored.proofs = append(stored.proofs, proof)
+			stored.media.VideoPath, choice.Container = path, container
+			return stored, cleanup, nil
+		}
 		p, err := e.probeMedia(ctx, path)
 		if isCancelFailure(err) {
 			return stored, nil, err
@@ -446,7 +467,7 @@ func (e *Engine) downloadOnline(ctx context.Context, stored localAnalysis, choic
 			return stored, nil, protocolError(contracts.InvalidOutput, "The downloaded duration failed validation.")
 		}
 		v, a := p.stream("video"), p.stream("audio")
-		if hasCodec(format.VCodec) != (v != nil) || format.ACodec != "unknown" && hasCodec(format.ACodec) != (a != nil) || (v != nil && (format.VCodec != "unknown" && v.CodecName != probeCodec(format.VCodec) || format.Width > 0 && v.Width != uint64(format.Width) || format.Height > 0 && v.Height != uint64(format.Height))) || a != nil && format.ACodec != "unknown" && a.CodecName != probeCodec(format.ACodec) {
+		if hasCodec(format.VCodec) != (v != nil) || format.ACodec != "unknown" && hasCodec(format.ACodec) != (a != nil) || (v != nil && (format.VCodec != "unknown" && v.CodecName != probeCodec(format.VCodec) || !sameSize(v, format.Width, format.Height))) || a != nil && format.ACodec != "unknown" && a.CodecName != probeCodec(format.ACodec) {
 			cleanup()
 			return stored, nil, protocolError(contracts.InvalidOutput, "The downloaded streams differ from the selected source format.")
 		}
@@ -456,6 +477,9 @@ func (e *Engine) downloadOnline(ctx context.Context, stored localAnalysis, choic
 			stored.probe = p
 			if choice.VideoCodec == "unknown" {
 				choice.VideoCodec = v.CodecName
+			}
+			if choice.Width != nil && choice.Height != nil {
+				choice.Width, choice.Height = &v.Width, &v.Height
 			}
 			if choice.AudioUnknown && len(ids) == 1 {
 				choice.HasAudio = a != nil
@@ -479,6 +503,17 @@ func (e *Engine) downloadOnline(ctx context.Context, stored localAnalysis, choic
 		}
 	}
 	return stored, cleanup, nil
+}
+
+// sameSize compares the size the page lists with the one in the file. TikTok
+// lists 576x1024 for files of 540x960: the same picture, less than one step of
+// quality away. Any other shape or quality is not what was chosen.
+func sameSize(v *probeStream, width, height float64) bool {
+	if width <= 0 || height <= 0 {
+		return (width <= 0 || float64(v.Width) == width) && (height <= 0 || float64(v.Height) == height)
+	}
+	w, h := float64(v.Width)/width, float64(v.Height)/height
+	return math.Abs(w-1) <= .1 && math.Abs(h-1) <= .1 && math.Abs(w-h) <= .02
 }
 
 // durationTolerance bounds how far a download may differ from the reported

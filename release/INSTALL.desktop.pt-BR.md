@@ -1,4 +1,4 @@
-# Dwnl 0.4.1 — aplicativo Windows e extensão auxiliar
+# Dwnl 0.5.0 — aplicativo Windows e extensão auxiliar
 
 ## Instalar
 
@@ -13,6 +13,8 @@ O setup não possui assinatura digital. Compare `SHA256SUMS.txt` antes de execut
 
 ## Usar
 
+- Em posts com várias fotos ou vídeos, o app mostra uma grade com miniaturas e tudo marcado. Desmarque o que não quiser e clique em **Baixar selecionados**. Cada item vira um arquivo na pasta, sem ZIP. Se o site começar a recusar no meio, o Dwnl para aquele post; em **Ver histórico**, **Tentar de novo** retoma com os itens que faltaram.
+- Fotos são salvas em JPG ou PNG, no maior tamanho que o site entrega ao público. GIF do X sai em MP4 por padrão, ou em `.gif`. O som de um slideshow do TikTok sai em MP3.
 - Um download por vez; outros ficam na fila persistente do aplicativo.
 - Fechar a janela recolhe para a bandeja. Fechar o painel ou navegador não interrompe downloads aceitos.
 - Para encerrar, use **Sair** na bandeja ou **Sair do Dwnl** nas configurações. A fila fica preservada.
@@ -28,12 +30,12 @@ Para atualizar, abra **Configurações** e clique em **Buscar atualizações**. 
 
 Também dá para executar um instalador novo por cima. Se o Dwnl estiver aberto, o instalador pede que ele feche, como **Sair**, e pergunta antes quando há um download em andamento, que volta para a fila. Se algo continuar aberto (a versão 0.3.0, que não atende a esse pedido, ou o painel do Dwnl aberto no Chrome), o instalador oferece **Fechar o Dwnl**, que encerra o que está rodando da pasta do Dwnl, ou **Tentar de novo**, depois de você usar **Sair**.
 
-O app e a extensão são atualizados juntos, na mesma pasta. A extensão se recarrega sozinha depois que o painel fecha; se ainda mostrar a versão anterior, clique em **Recarregar** no cartão do Dwnl em `chrome://extensions`. Preserve uma cópia do diretório de estado antes de voltar à versão anterior.
+O app e a extensão são atualizados juntos, na mesma pasta. A extensão se recarrega sozinha depois que o painel fecha; se ainda mostrar a versão anterior, clique em **Recarregar** no cartão do Dwnl em `chrome://extensions`. Preserve uma cópia do diretório de estado antes de voltar à versão anterior: as versões até a 0.4.1 recusam abrir uma fila ou um histórico que tenha foto, GIF ou qualquer item de um post com vários.
 
 Remova a extensão em `chrome://extensions` e desinstale **Dwnl** pelos aplicativos do Windows; a desinstalação apaga também a pasta da extensão. Downloads e estado do usuário são preservados. A entrada de início automático é removida somente se pertencer à mesma instalação.
 
 ## Alcance e validação
 
-Windows x64 primeiro. Os pacotes Ubuntu e o modo legado continuam separados. Vídeos individuais, incluindo Shorts/Reels; playlists/canais não fazem parte desta etapa. Disponibilidade depende do site e vídeo.
+Windows x64 primeiro. Os pacotes Ubuntu e o modo legado continuam separados. Um post ou vídeo por link, incluindo Shorts, Reels, carrosséis e slideshows; playlists, canais, perfis e stories não fazem parte desta etapa. Posts do X são lidos pelo acesso de visitante do site, sem conta; posts sensíveis ou protegidos não abrem por ele. Disponibilidade depende do site e vídeo.
 
-Foi exercitado download real de Shorts, recuperação da fila após encerramento forçado, janela nativa, IPC e ponte Native Messaging em processo isolado. A instalação pessoal e o carregamento no Chrome pessoal não foram alterados. Consulte `docs/validation/2026-10-19-desktop.md`, `docs/validation/2026-11-07-startup.md`, `docs/validation/2026-11-07-updates.md` e `docs/validation/2026-11-08-installer.md` no código para medições, testes e limites da validação.
+Foi exercitado download real de Shorts, recuperação da fila após encerramento forçado, janela nativa, IPC e ponte Native Messaging em processo isolado. A instalação pessoal e o carregamento no Chrome pessoal não foram alterados. Consulte `docs/validation/2026-10-19-desktop.md`, `docs/validation/2026-11-07-startup.md`, `docs/validation/2026-11-07-updates.md`, `docs/validation/2026-11-08-installer.md` e `docs/validation/2026-12-30-photos-and-x.md` no código para medições, testes e limites da validação.

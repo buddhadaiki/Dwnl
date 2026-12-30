@@ -30,6 +30,11 @@ type probeStream struct {
 	Bitrate   string `json:"bit_rate"`
 	StartTime string `json:"start_time"`
 	Duration  string `json:"duration"`
+	Frames    string `json:"nb_frames"`
+	// The cover picture of a song is listed as a video stream.
+	Disposition struct {
+		AttachedPic int `json:"attached_pic"`
+	} `json:"disposition"`
 }
 type mediaProbe struct {
 	Streams []probeStream `json:"streams"`
@@ -124,11 +129,14 @@ func validateLocalPath(path string, directory bool) error {
 	return nil
 }
 func (e *Engine) probeMedia(ctx context.Context, path string) (mediaProbe, error) {
+	return e.probeAs(ctx, path, localFormats)
+}
+func (e *Engine) probeAs(ctx context.Context, path, formats string) (mediaProbe, error) {
 	var p mediaProbe
 	if err := validateLocalPath(path, false); err != nil {
 		return p, protocolError(contracts.InvalidOutput, "The media file is missing or is not a safe local file.")
 	}
-	raw, err := e.capture(ctx, ports.ExecSpec{Executable: ports.FFprobe, Args: []string{"-v", "error", "-protocol_whitelist", "file,pipe", "-format_whitelist", localFormats, "-show_format", "-show_streams", "-of", "json", path}})
+	raw, err := e.capture(ctx, ports.ExecSpec{Executable: ports.FFprobe, Args: probeArgs(formats, path)})
 	if err != nil {
 		return p, err
 	}
@@ -139,7 +147,7 @@ func (e *Engine) probeMedia(ctx context.Context, path string) (mediaProbe, error
 }
 func (p mediaProbe) stream(kind string) *probeStream {
 	for _, s := range p.Streams {
-		if s.CodecType == kind {
+		if s.CodecType == kind && s.Disposition.AttachedPic == 0 {
 			copy := s
 			return &copy
 		}
@@ -330,6 +338,13 @@ func (e *Engine) Execute(ctx context.Context, plan contracts.DownloadPlan, emit 
 			return empty, err
 		}
 	}
+	if choice != nil && photoContainer(choice.Container) {
+		// Already verified, and saved exactly as the site sent it.
+		if emit != nil {
+			emit(contracts.Progress{Stage: contracts.StateSaving})
+		}
+		return finalize(ctx, stored.media.VideoPath, plan.DestinationPath, stored.analysis.Items[0].Title, choice.Container, plan.JobID, contracts.CompletedFile{}, plan.PrepareFinalization)
+	}
 	private, err := os.MkdirTemp(plan.WorkDir, "media-")
 	if err != nil {
 		return empty, fileError(err)
@@ -344,6 +359,11 @@ func (e *Engine) Execute(ctx context.Context, plan contracts.DownloadPlan, emit 
 	if choice != nil {
 		format = choice.Container
 		stage = contracts.StateMuxing
+	}
+	outputFormats := localFormats
+	if format == gifContainer {
+		stage = contracts.StateConverting
+		outputFormats = gifContainer
 	}
 	output := filepath.Join(private, "processed."+format)
 	defer func() {
@@ -364,7 +384,13 @@ func (e *Engine) Execute(ctx context.Context, plan contracts.DownloadPlan, emit 
 	}
 	expectedDuration := stored.probe.duration()
 	expected := choice
-	if choice != nil {
+	if format == gifContainer {
+		// Opened twice: the palette needs the whole clip, and splitting a single
+		// input would hold every raw frame in memory until then.
+		input(stored.media.VideoPath)
+		input(stored.media.VideoPath)
+		args = append(args, gifArgs...)
+	} else if choice != nil {
 		input(stored.media.VideoPath)
 		args = append(args, "-map", "0:v:0")
 		audio := stored.probe.stream("audio")
@@ -435,7 +461,7 @@ func (e *Engine) Execute(ctx context.Context, plan contracts.DownloadPlan, emit 
 		}
 		return empty, err
 	}
-	proof, err := e.probeMedia(ctx, output)
+	proof, err := e.probeAs(ctx, output, outputFormats)
 	if err != nil {
 		var failure *contracts.ProtocolError
 		if errors.As(err, &failure) && failure.Code == contracts.CancelFailed {
@@ -443,7 +469,12 @@ func (e *Engine) Execute(ctx context.Context, plan contracts.DownloadPlan, emit 
 		}
 		return empty, err
 	}
-	if err := validateMediaOutput(proof, expected, plan.MP3BitrateKbps, expectedDuration); err != nil {
+	if format == gifContainer {
+		err = validateGIF(proof, stored.probe.stream("video"))
+	} else {
+		err = validateMediaOutput(proof, expected, plan.MP3BitrateKbps, expectedDuration)
+	}
+	if err != nil {
 		return empty, err
 	}
 	if emit != nil {
@@ -473,6 +504,19 @@ func (e *Engine) Execute(ctx context.Context, plan contracts.DownloadPlan, emit 
 		result.MP3BitrateKbps = plan.MP3BitrateKbps
 	}
 	return result, nil
+}
+
+// validateGIF leaves the duration out: GIF rounds every frame to 10 ms and has
+// no length of its own for the last one.
+func validateGIF(p mediaProbe, source *probeStream) error {
+	v := p.stream("video")
+	if p.Format.FormatName != gifContainer || len(p.Streams) != 1 || v == nil || v.CodecName != gifContainer || source == nil || v.Width != source.Width || v.Height != source.Height {
+		return protocolError(contracts.InvalidOutput, "The processed GIF failed stream validation.")
+	}
+	if frames, err := strconv.Atoi(v.Frames); err != nil || frames < 1 {
+		return protocolError(contracts.InvalidOutput, "The processed GIF has no frames.")
+	}
+	return nil
 }
 func validateMediaOutput(p mediaProbe, choice *contracts.VideoChoice, bitrate int, expectedDuration float64) error {
 	invalid := func() error {
@@ -584,7 +628,7 @@ func finalize(ctx context.Context, source, destination, title, format, jobID str
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
-	if format != "mp4" && format != "webm" && format != "mkv" && format != "mp3" {
+	if format != "mp4" && format != "webm" && format != "mkv" && format != "mp3" && format != gifContainer && !photoContainer(format) {
 		return empty, protocolError(contracts.InvalidOutput, "Unsupported output container.")
 	}
 	if err := validateLocalPath(source, false); err != nil {

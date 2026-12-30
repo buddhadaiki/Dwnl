@@ -31,6 +31,10 @@ type fakeEngine struct {
 	analyzeErr, identityErr            error
 	changed                            bool
 	identities                         map[string]string
+	// post makes every analysis a post with one item per container ("mp3" is
+	// a sound without video); refuse fails single requests by ID.
+	post   []string
+	refuse map[string]error
 	// installed is the ProbeIdentity; probes and restores count each way a
 	// start settled its dependency check.
 	installed        string
@@ -94,6 +98,22 @@ func (f *fakeEngine) Analyze(ctx context.Context, url string) (contracts.Analysi
 	sum := sha256.Sum256([]byte(identity))
 	f.identities[id+":"+item+":"+option] = hex.EncodeToString(sum[:])
 	f.identities[id+":"+item+":"] = hex.EncodeToString(sum[:])
+	if f.post != nil {
+		analysis := contracts.Analysis{AnalysisID: id, SourceURL: url, ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+		for i, container := range f.post {
+			media := contracts.MediaItem{ItemID: fmt.Sprintf("%s-%d", item, i+1), Title: fmt.Sprintf("Post #%d", i+1), VideoChoices: []contracts.VideoChoice{}}
+			sum := sha256.Sum256([]byte(media.Title + container))
+			if container == "mp3" {
+				media.HasAudio = true
+				f.identities[id+":"+media.ItemID+":"] = hex.EncodeToString(sum[:])
+			} else {
+				media.VideoChoices = append(media.VideoChoices, contracts.VideoChoice{OptionID: fmt.Sprintf("%s-%d", option, i+1), Container: container, VideoCodec: "fixture"})
+				f.identities[id+":"+media.ItemID+":"+media.VideoChoices[0].OptionID] = hex.EncodeToString(sum[:])
+			}
+			analysis.Items = append(analysis.Items, media)
+		}
+		return analysis, nil
+	}
 	return contracts.Analysis{AnalysisID: id, SourceURL: url, ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Items: []contracts.MediaItem{{ItemID: item, Title: "Fixture", HasAudio: true, VideoChoices: []contracts.VideoChoice{{OptionID: option, Container: "mp4", VideoCodec: "h264", AudioCodec: "aac", HasAudio: true}}}}}, nil
 }
 func (f *fakeEngine) SelectionIdentity(a, i, o string) (string, error) {
@@ -126,14 +146,24 @@ func (f *fakeEngine) Execute(ctx context.Context, p contracts.DownloadPlan, emit
 	if f.executeErr != nil {
 		return contracts.CompletedFile{}, f.executeErr
 	}
+	if err := f.refuse[p.RequestID]; err != nil {
+		return contracts.CompletedFile{}, err
+	}
 	data := []byte("real verified fixture bytes")
 	sum := sha256.Sum256(data)
-	path := filepath.Join(p.DestinationPath, p.JobID+".mp4")
+	file := contracts.CompletedFile{Format: "mp4", SizeBytes: uint64(len(data)), SHA256: hex.EncodeToString(sum[:]), VideoCodec: "h264", AudioCodec: "aac"}
+	if f.post != nil && p.VideoChoice == nil {
+		file.Format, file.VideoCodec, file.AudioCodec, file.MP3BitrateKbps = "mp3", "", "mp3", p.MP3BitrateKbps
+	} else if f.post != nil && p.VideoChoice.Container != "mp4" {
+		file.Format, file.VideoCodec, file.AudioCodec = p.VideoChoice.Container, "", ""
+	}
+	path := filepath.Join(p.DestinationPath, p.JobID+"."+file.Format)
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		return contracts.CompletedFile{}, err
 	}
 	emit(contracts.Progress{Stage: contracts.StateSaving})
-	return contracts.CompletedFile{Path: path, Format: "mp4", SizeBytes: uint64(len(data)), SHA256: hex.EncodeToString(sum[:]), VideoCodec: "h264", AudioCodec: "aac"}, nil
+	file.Path = path
+	return file, nil
 }
 func fixtureConfig(t *testing.T, f *fakeEngine) Config {
 	t.Helper()
@@ -624,7 +654,7 @@ func TestSavedEnglishFailureLoadsInPortuguese(t *testing.T) {
 }
 
 func TestSafeErrorNeverExposesProtocolText(t *testing.T) {
-	codes := []contracts.ErrorCode{contracts.InvalidMessage, contracts.MessageTooLarge, contracts.IncompatibleProtocol, contracts.UnknownOperation, contracts.InvalidSelection, contracts.SessionEnded, contracts.AnalysisExpired, contracts.InvalidCursor, contracts.Busy, contracts.RequestConflict, contracts.UnknownJob, contracts.DependencyUnavailable, contracts.MP3Unavailable, contracts.NoAudio, contracts.AccessRestricted, contracts.NetworkError, contracts.NetworkPolicyBlocked, contracts.DestinationError, contracts.DiskFull, contracts.EngineError, contracts.CancelFailed, contracts.InvalidOutput, contracts.InternalError, "FUTURE_CODE"}
+	codes := []contracts.ErrorCode{contracts.InvalidMessage, contracts.MessageTooLarge, contracts.IncompatibleProtocol, contracts.UnknownOperation, contracts.InvalidSelection, contracts.SessionEnded, contracts.AnalysisExpired, contracts.InvalidCursor, contracts.Busy, contracts.RequestConflict, contracts.UnknownJob, contracts.DependencyUnavailable, contracts.MP3Unavailable, contracts.NoAudio, contracts.NoMedia, contracts.AccessRestricted, contracts.NetworkError, contracts.NetworkPolicyBlocked, contracts.DestinationError, contracts.DiskFull, contracts.EngineError, contracts.CancelFailed, contracts.InvalidOutput, contracts.InternalError, "FUTURE_CODE"}
 	raw := "Raw English diagnostic text."
 	for _, code := range codes {
 		for _, err := range []error{&contracts.ProtocolError{Code: code, Message: raw}, &contracts.ProtocolDecodeError{Code: code, Message: raw}, fmt.Errorf("wrapped: %w", &contracts.ProtocolError{Code: code, Message: raw})} {

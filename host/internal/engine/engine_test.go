@@ -151,3 +151,49 @@ func TestMP4ConversionArgsAreAllowedOnlyForMP4WithTheirStreams(t *testing.T) {
 		}
 	}
 }
+
+func TestGIFArgsAreAllowedOnlyForOneClipIntoGIF(t *testing.T) {
+	dir := testutil.TempDir(t)
+	clip := writePhoto(t, []byte("only the path is checked"))
+	spec := func(inputs int, codec []string, output string) ports.ExecSpec {
+		args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-n"}
+		for range inputs {
+			args = append(args, "-protocol_whitelist", "file,pipe", "-format_whitelist", localFormats, "-i", clip)
+		}
+		args = append(append(args, codec...), "-map_metadata", "-1", "-progress", "pipe:1", "-nostats", filepath.Join(dir, output))
+		return ports.ExecSpec{Executable: ports.FFmpeg, Dir: dir, Args: args}
+	}
+	if err := ValidateExecSpec(spec(2, gifArgs, "processed.gif")); err != nil {
+		t.Fatal(err)
+	}
+	otherGraph := append([]string{}, gifArgs...)
+	otherGraph[1] = "movie=secret.mp4[gif]"
+	for name, bad := range map[string]ports.ExecSpec{
+		"one input":    spec(1, gifArgs, "processed.gif"),
+		"MP4 output":   spec(2, gifArgs, "processed.mp4"),
+		"copy to GIF":  spec(1, []string{"-map", "0:v:0", "-c", "copy"}, "processed.gif"),
+		"other graph":  spec(2, otherGraph, "processed.gif"),
+		"extra map":    spec(2, append([]string{"-map", "0:a:0"}, gifArgs...), "processed.gif"),
+		"extra option": spec(2, append(append([]string{}, gifArgs...), "-c", "copy"), "processed.gif"),
+	} {
+		if ValidateExecSpec(bad) == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+}
+
+func TestGIFIsReadOnlyToCheckTheHostsOwnOutput(t *testing.T) {
+	dir := testutil.TempDir(t)
+	for name, allowed := range map[string]bool{"processed.gif": true, "downloaded.bin": false, "clip.gif": false} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("only the path is checked"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateExecSpec(ports.ExecSpec{Executable: ports.FFprobe, Args: probeArgs("gif", path)}); (err == nil) != allowed {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err := ValidateExecSpec(ports.ExecSpec{Executable: ports.FFprobe, Args: probeArgs(localFormats, path)}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { chooseBestVideo, createInitialState, reduceState, restoreCache, selectItem, serializeCache, startPayload } from '../src/state.js';
-import { analysis, choices, handshake, job, response } from './fixtures.js';
+import { analysis, choices, gif, handshake, job, photo, post, response, sound, video } from './fixtures.js';
 
 function ready() { return reduceState(reduceState(createInitialState(), response('handshake', handshake)), response('analyze', analysis())); }
 describe('popup state', () => {
@@ -14,6 +14,19 @@ describe('popup state', () => {
     const { height: _, width: __, ...unknown } = high;
     expect(chooseBestVideo([unknown])).toBeUndefined();
     expect(startPayload(reduceState(ready(), response('analyze', analysis([high]))))).toBeUndefined();
+  });
+  it('starts a photo at its own size, a GIF as MP4 and a sound as MP3', () => {
+    const state = reduceState(ready(), response('analyze', post(photo('item-1', 4000, 3000), gif('item-2'), sound('item-3'))));
+    expect(startPayload(state)).toMatchObject({ itemId: 'item-1', videoOptionId: 'item-1-jpg' });
+    expect(startPayload(selectItem(state, 'item-2'))).toMatchObject({ mode: 'video', videoOptionId: 'item-2-mp4' });
+    expect(startPayload(selectItem(state, 'item-3'))).toMatchObject({ mode: 'mp3', bitrateKbps: 192 });
+    expect(selectItem(selectItem(state, 'item-3'), 'item-1').mode).toBe('video');
+    // A sound is always MP3; that says nothing about the next item or link.
+    const mixed = reduceState(ready(), response('analyze', post(sound('item-1'), video('item-2'))));
+    expect(selectItem(mixed, 'item-2').mode).toBe('video');
+    expect(reduceState(mixed, response('analyze', post(video('item-1')))).mode).toBe('video');
+    // An MP3 the person did choose comes back.
+    expect(selectItem(selectItem({ ...selectItem(mixed, 'item-2'), mode: 'mp3' }, 'item-1'), 'item-2').mode).toBe('mp3');
   });
   it('Mp3192DefaultAndNoAudioDisabled preserves the approved output options', () => {
     const state = ready();

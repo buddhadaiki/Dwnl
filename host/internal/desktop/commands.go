@@ -97,91 +97,183 @@ func (s *Service) listFormats(req contracts.Request) (contracts.ListFormatsResul
 	return contracts.ListFormatsResult{}, errors.New("Item indisponível.")
 }
 
+// EnqueueItemsResult holds one task per item, in the order they were sent.
+type EnqueueItemsResult struct {
+	Tasks []Task `json:"tasks"`
+}
+
 func (s *Service) enqueue(p enqueuePayload) (Task, error) {
-	b, _ := json.Marshal(p.StartPayload)
-	req, err := s.request(contracts.OperationStart, p.RequestID, b)
+	tasks, err := s.accept("", []enqueuePayload{p})
 	if err != nil {
 		return Task{}, err
 	}
-	key := fingerprint(p.StartPayload)
+	return tasks[0], nil
+}
+
+// enqueueItems adds the chosen items of one post, one task each.
+func (s *Service) enqueueItems(p enqueueItemsPayload) (EnqueueItemsResult, error) {
+	invalid := &contracts.ProtocolDecodeError{Code: contracts.InvalidMessage, Message: "Invalid post selection"}
+	if len(p.RequestID) > maxPostIDLength || len(p.Items) == 0 || len(p.Items) > maxPostItems {
+		return EnqueueItemsResult{}, invalid
+	}
+	seen := map[string]bool{}
+	entries := make([]enqueuePayload, 0, len(p.Items))
+	for i, item := range p.Items {
+		if seen[item.ItemID] {
+			return EnqueueItemsResult{}, invalid
+		}
+		seen[item.ItemID] = true
+		entries = append(entries, enqueuePayload{
+			RequestID:    fmt.Sprintf("%s-%d", p.RequestID, i+1),
+			StartPayload: contracts.StartPayload{AnalysisID: p.AnalysisID, ItemID: item.ItemID, Mode: item.Mode, VideoOptionID: item.VideoOptionID, BitrateKbps: item.BitrateKbps, DestinationID: p.DestinationID},
+		})
+	}
+	tasks, err := s.accept(p.RequestID, entries)
+	return EnqueueItemsResult{Tasks: tasks}, err
+}
+
+// accept checks every entry before it touches the queue and saves them
+// together, so either all are added or none. Entries share one analysis and one
+// destination; postID is empty for a single download.
+func (s *Service) accept(postID string, entries []enqueuePayload) ([]Task, error) {
+	requests := make([]contracts.Request, len(entries))
+	for i, p := range entries {
+		b, _ := json.Marshal(p.StartPayload)
+		req, err := s.request(contracts.OperationStart, p.RequestID, b)
+		if err != nil {
+			return nil, err
+		}
+		requests[i] = req
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Durable idempotency is checked before ephemeral analysis and destination
 	// lookups, so reconnecting with the original request remains safe after restart.
-	for _, r := range s.tasks {
-		if r.Task.RequestID == p.RequestID {
-			if r.Fingerprint != key {
-				return Task{}, errors.New("Este identificador já pertence a outro download.")
-			}
-			return cloneTask(r.Task), nil
+	// One known item proves that the whole post was accepted.
+	var known []Task
+	for _, p := range entries {
+		task, err := s.acceptedTask(postID, p)
+		if err != nil {
+			return nil, err
+		}
+		if task != nil {
+			known = append(known, *task)
 		}
 	}
-	archived, archiveErr := s.readArchived(p.RequestID)
-	if archiveErr != nil {
-		return Task{}, archiveErr
-	}
-	if archived != nil {
-		if archived.Fingerprint != key {
-			return Task{}, ErrArchiveConflict
-		}
-		return cloneTask(archived.Task), nil
+	if len(known) > 0 {
+		return known, nil
 	}
 	if s.blocked {
-		return Task{}, errors.New("A fila está bloqueada por um erro de persistência ou encerramento; reinicie o aplicativo após conferir o erro.")
+		return nil, errors.New("A fila está bloqueada por um erro de persistência ou encerramento; reinicie o aplicativo após conferir o erro.")
 	}
 	if s.readiness == "preparing" {
-		return Task{}, errors.New("O aplicativo ainda está preparando os componentes.")
+		return nil, errors.New("O aplicativo ainda está preparando os componentes.")
 	}
-	if len(s.tasks) >= maxTasks {
-		return Task{}, errors.New("A fila e histórico atingiram o limite de 200 registros. Use Arquivar histórico no aplicativo para liberar espaço sem apagar arquivos ou recibos.")
+	if free := maxTasks - len(s.tasks); len(entries) > free {
+		if len(entries) > 1 {
+			return nil, fmt.Errorf("Este post tem %d itens e a fila só tem lugar para %d. Limpe o histórico ou desmarque alguns.", len(entries), free)
+		}
+		return nil, errors.New("A fila e histórico atingiram o limite de 200 registros. Use Arquivar histórico no aplicativo para liberar espaço sem apagar arquivos ou recibos.")
 	}
-	a, ok := s.analyses[p.AnalysisID]
+	a, ok := s.analyses[entries[0].AnalysisID]
 	if !ok {
-		return Task{}, errors.New("Analise a página novamente antes de adicionar o download.")
+		return nil, errors.New("Analise a página novamente antes de adicionar o download.")
 	}
-	if err = contracts.ValidateRequestContext(req, contracts.ValidationContext{HostSessionID: s.sessionID, Analysis: &a}); err != nil {
-		return Task{}, err
-	}
-	if p.Mode == contracts.ModeVideo && !s.capabilities.Video {
-		return Task{}, errors.New("Os componentes de vídeo não estão disponíveis.")
-	}
-	if p.Mode == contracts.ModeMP3 && !s.capabilities.MP3 {
-		return Task{}, errors.New("O codificador MP3 não está disponível.")
-	}
-	destination, err := s.destinations.Resolve(p.DestinationID)
-	if err != nil {
-		// Resolve is shared with the legacy host and reports in English.
-		return Task{}, &displayError{message: destinationMessage, err: err}
-	}
-	identity, err := s.engine.SelectionIdentity(p.AnalysisID, p.ItemID, p.VideoOptionID)
-	var expired *contracts.ProtocolError
-	if errors.As(err, &expired) && expired.Code == contracts.AnalysisExpired {
-		// The engine also caches worker re-analyses, so it can drop one we still list.
-		return Task{}, errors.New("Analise a página novamente antes de adicionar o download.")
-	}
-	if err != nil {
-		return Task{}, err
-	}
-	if !digestPattern.MatchString(identity) {
-		return Task{}, errors.New("Não foi possível confirmar a identidade da mídia.")
-	}
-	var item contracts.MediaItem
-	for _, candidate := range a.Items {
-		if candidate.ItemID == p.ItemID {
-			item = candidate
-			break
+	for i, p := range entries {
+		if err := contracts.ValidateRequestContext(requests[i], contracts.ValidationContext{HostSessionID: s.sessionID, Analysis: &a}); err != nil {
+			return nil, err
+		}
+		if p.Mode == contracts.ModeVideo && !s.capabilities.Video {
+			return nil, errors.New("Os componentes de mídia não estão disponíveis.")
+		}
+		if p.Mode == contracts.ModeMP3 && !s.capabilities.MP3 {
+			return nil, errors.New("O codificador MP3 não está disponível.")
 		}
 	}
-	task := Task{ID: hostruntime.NewID(), RequestID: p.RequestID, URL: a.SourceURL, Title: item.Title, Mode: p.Mode, BitrateKbps: p.BitrateKbps, State: "queued", CreatedAt: time.Now().UTC().Format(time.RFC3339)}
-	s.tasks = append(s.tasks, queuedRecord{Task: task, Selection: p.StartPayload, Identity: identity, Fingerprint: key, DestinationPath: destination})
+	destination, err := s.destinations.Resolve(entries[0].DestinationID)
+	if err != nil {
+		// Resolve is shared with the legacy host and reports in English.
+		return nil, &displayError{message: destinationMessage, err: err}
+	}
+	added := make([]queuedRecord, 0, len(entries))
+	tasks := make([]Task, 0, len(entries))
+	for _, p := range entries {
+		identity, err := s.engine.SelectionIdentity(p.AnalysisID, p.ItemID, p.VideoOptionID)
+		var expired *contracts.ProtocolError
+		if errors.As(err, &expired) && expired.Code == contracts.AnalysisExpired {
+			// The engine also caches worker re-analyses, so it can drop one we still list.
+			return nil, errors.New("Analise a página novamente antes de adicionar o download.")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !digestPattern.MatchString(identity) {
+			return nil, errors.New("Não foi possível confirmar a identidade da mídia.")
+		}
+		title, position, container := describeChoice(a, p.StartPayload)
+		task := Task{ID: hostruntime.NewID(), RequestID: p.RequestID, PostID: postID, URL: a.SourceURL, Title: title, Position: position, Mode: p.Mode, Container: container, BitrateKbps: p.BitrateKbps, State: "queued", CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+		added = append(added, queuedRecord{Task: task, Selection: p.StartPayload, Identity: identity, Fingerprint: fingerprint(p.StartPayload), DestinationPath: destination})
+		tasks = append(tasks, task)
+	}
+	before := len(s.tasks)
+	s.tasks = append(s.tasks, added...)
 	if err = s.persist(); err != nil {
 		// The rollback leaves memory equal to the last saved queue, so a rejected
 		// addition (size limit, brief sharing violation) must not block it.
-		s.tasks = s.tasks[:len(s.tasks)-1]
-		return Task{}, fmt.Errorf("Não foi possível salvar a fila: %w", err)
+		s.tasks = s.tasks[:before]
+		return nil, fmt.Errorf("Não foi possível salvar a fila: %w", err)
 	}
 	s.signal()
-	return task, nil
+	return tasks, nil
+}
+
+// acceptedTask finds the task a request already created, in the queue or among
+// the archived receipts. The same identifier with another choice, or outside
+// this post, is another download. Caller holds mu.
+func (s *Service) acceptedTask(postID string, p enqueuePayload) (*Task, error) {
+	var record *queuedRecord
+	conflict := errors.New("Este identificador já pertence a outro download.")
+	for i := range s.tasks {
+		if s.tasks[i].Task.RequestID == p.RequestID {
+			record = &s.tasks[i]
+			break
+		}
+	}
+	if record == nil {
+		archived, err := s.readArchived(p.RequestID)
+		if err != nil || archived == nil {
+			return nil, err
+		}
+		record, conflict = archived, ErrArchiveConflict
+	}
+	if record.Fingerprint != fingerprint(p.StartPayload) || postID != "" && record.Task.PostID != postID {
+		return nil, conflict
+	}
+	task := cloneTask(record.Task)
+	return &task, nil
+}
+
+// describeChoice reads what the task keeps for display: the item's title, its
+// place in a post of several items, and the container of a photo or GIF.
+func describeChoice(a contracts.Analysis, p contracts.StartPayload) (title string, position int, container string) {
+	for i, item := range a.Items {
+		if item.ItemID != p.ItemID {
+			continue
+		}
+		if len(a.Items) > 1 && i < maxPostItems {
+			position = i + 1
+		}
+		for _, choice := range item.VideoChoices {
+			if choice.OptionID == p.VideoOptionID && imageContainer(choice.Container) {
+				container = choice.Container
+			}
+		}
+		return item.Title, position, container
+	}
+	return "", 0, ""
+}
+func imageContainer(container string) bool {
+	return container == "jpg" || container == "png" || container == "gif"
 }
 func (s *Service) cancelTask(id string) (Task, error) {
 	s.mu.Lock()
