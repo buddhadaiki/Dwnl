@@ -153,6 +153,32 @@ class URLPolicyTests(unittest.TestCase):
             self.assertEqual((host, port, secure), ('www.youtube.com', 443, True))
         self.assertEqual(connections[1].request.call_args.args[:2], ('GET', '/shorts/public?a=1'))
 
+    def test_redirect_in_http_ignores_host_case_and_turns_303_into_a_get(self):
+        transport.STATE.update(platform='youtube', mode='analyze', bytes=0, requests=0)
+        connections = [MagicMock(), MagicMock()]
+        connections[0].getresponse.return_value = wire_response(b'HTTP/1.1 303 See Other\r\nLocation: http://WWW.YouTube.com/next\r\n\r\n')
+        connections[1].getresponse.return_value = wire_response(b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n')
+        with patch.object(transport, '_PinnedConnection', side_effect=connections) as factory:
+            transport.DwnlRH(logger=MagicMock()).send(Request('https://www.youtube.com/first', data=b'{}', headers={'Content-Type': 'application/json'})).close()
+        self.assertEqual(factory.call_args.args[0::3], ('www.youtube.com', True))
+        self.assertEqual(connections[0].request.call_args.args[0], 'POST')
+        self.assertEqual(connections[1].request.call_args.args[:2], ('GET', '/next'))
+        self.assertIsNone(connections[1].request.call_args.kwargs['body'])
+
+    def test_redirect_to_itself_stops(self):
+        transport.STATE.update(platform='youtube', mode='download', bytes=0, requests=0)
+
+        def looping(*args):
+            if factory.call_count > 20:
+                raise AssertionError('the redirect has no bound')
+            connection = MagicMock()
+            connection.getresponse.return_value = wire_response(b'HTTP/1.1 302 Found\r\nLocation: http://www.youtube.com/loop\r\n\r\n')
+            return connection
+        with patch.object(transport, '_PinnedConnection', side_effect=looping) as factory:
+            with self.assertRaisesRegex(Exception, 'redirect limit exceeded'):
+                transport.DwnlRH(logger=MagicMock()).send(Request('https://www.youtube.com/loop'))
+        self.assertEqual(factory.call_count, 11)
+
     def test_cross_host_redirect_keeps_user_agent_but_drops_origin_and_referer(self):
         transport.STATE.update(platform='youtube', mode='download', bytes=0, requests=0)
         connections = [MagicMock(), MagicMock()]

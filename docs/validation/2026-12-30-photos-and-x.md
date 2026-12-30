@@ -77,7 +77,7 @@ Outro revisor leu depois só as correções acima, em duas passadas, e achou cin
 ## Suítes automáticas
 
 - Go, `go test -p 1 ./... -count=1`: todos os 14 pacotes com testes passaram, com e sem os binários reais. `go vet` limpo.
-- Adaptador Python: 132 testes passaram.
+- Adaptador Python: 134 testes passaram.
 - Janela: 53 testes passaram. Typecheck limpo.
 - TypeScript: 355 passaram e 3 falharam. As falhas, e o arquivo `tests/integration/native.test.ts`, que não abre, dependem de arquivos ausentes nesta máquina: ZIPs do Deno e do FFmpeg, binários em `.tools/media` e `dwnl-test-harness.exe`. Com o computador muito carregado, os testes do instalador também estouram o limite de tempo; repetidos com folga, passaram.
 
