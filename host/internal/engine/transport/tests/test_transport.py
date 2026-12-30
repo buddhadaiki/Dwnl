@@ -48,6 +48,20 @@ class URLPolicyTests(unittest.TestCase):
             return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('8.8.8.8', port))]
         self.assertEqual(transport.public_addresses('www.youtube.com', 443, resolver), [('8.8.8.8', 443)])
 
+    # www.youtube.com answers 16 addresses, and the name behind it 20.
+    def test_long_public_answers_are_shortened_only_after_every_address_is_checked(self):
+        public = ['8.8.8.' + str(n) for n in range(1, 21)]
+
+        def resolver(answers):
+            return lambda host, port, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', (address, port))
+                                                 for address in answers]
+        self.assertEqual(transport.public_addresses('www.youtube.com', 443, resolver(public)),
+                         [(address, 443) for address in public[:16]])
+        with self.assertRaisesRegex(Exception, 'DWNL_NETWORK_POLICY'):
+            transport.public_addresses('www.youtube.com', 443, resolver(public + ['127.0.0.1']))
+        with self.assertRaisesRegex(Exception, 'DWNL_NETWORK_POLICY'):
+            transport.public_addresses('www.youtube.com', 443, resolver([]))
+
     def test_youtube_agegate_stops_before_alternative_client(self):
         with self.assertRaises(Exception):
             transport._YouTube._is_agegated({'playabilityStatus': {'status': 'LOGIN_REQUIRED', 'reason': 'Sign in to confirm your age'}})
@@ -124,6 +138,21 @@ class URLPolicyTests(unittest.TestCase):
         self.assertEqual(sent['accept-encoding'], 'identity')
         self.assertEqual(sent['connection'], 'close')
 
+    # YouTube sends some Shorts to their own address in plain http.
+    def test_redirect_to_the_same_host_in_http_is_followed_over_tls_only(self):
+        transport.STATE.update(platform='youtube', mode='analyze', bytes=0, requests=0)
+        connections = [MagicMock(), MagicMock()]
+        connections[0].getresponse.return_value = wire_response(b'HTTP/1.1 303 See Other\r\nLocation: http://www.youtube.com/shorts/public?a=1\r\n\r\n')
+        connections[1].getresponse.return_value = wire_response(b'HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc')
+        with patch.object(transport, '_PinnedConnection', side_effect=connections) as factory:
+            result = transport.DwnlRH(logger=MagicMock()).send(Request('https://www.youtube.com/watch?v=public'))
+            self.assertEqual(result.read(), b'abc'); result.close()
+        self.assertEqual(result.url, 'https://www.youtube.com/shorts/public?a=1')
+        for call in factory.call_args_list:
+            host, port, _, secure = call.args
+            self.assertEqual((host, port, secure), ('www.youtube.com', 443, True))
+        self.assertEqual(connections[1].request.call_args.args[:2], ('GET', '/shorts/public?a=1'))
+
     def test_cross_host_redirect_keeps_user_agent_but_drops_origin_and_referer(self):
         transport.STATE.update(platform='youtube', mode='download', bytes=0, requests=0)
         connections = [MagicMock(), MagicMock()]
@@ -188,7 +217,7 @@ class URLPolicyTests(unittest.TestCase):
             connection.close.assert_called()
 
     def test_redirect_downgrade_and_denied_http_never_reach_second_connection(self):
-        for wire in (b'HTTP/1.1 302 Found\r\nLocation: http://www.youtube.com/other\r\n\r\n',b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'):
+        for wire in (b'HTTP/1.1 302 Found\r\nLocation: http://m.youtube.com/other\r\n\r\n',b'HTTP/1.1 302 Found\r\nLocation: http://www.youtube.com:80/other\r\n\r\n',b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n'):
             transport.STATE.update(platform='youtube',mode='analyze',bytes=0,requests=0)
             connection=MagicMock();connection.getresponse.return_value=wire_response(wire)
             with patch.object(transport,'_PinnedConnection',return_value=connection) as factory:
