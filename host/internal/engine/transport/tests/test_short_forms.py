@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from yt_dlp import YoutubeDL
+from yt_dlp.utils import ExtractorError
 
 # Reuse the adapter instance that owns the global request-handler registry.
 from test_transport import transport
@@ -26,6 +27,13 @@ INSTAGRAM_URLS = (
     ('https://www.instagram.com/reels/Cop84x6u7CP/', 'Cop84x6u7CP'),
     ('https://www.instagram.com/marvelskies.fc/reel/CWqAgUZgCku/', 'CWqAgUZgCku'),
 )
+
+
+# What a real watch page of such a video carries, reduced to what is read: its
+# own answer, with formats that have no address, and YouTube's own notice.
+KIDS_PAGE = ('<script>var ytInitialPlayerResponse = {"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [{"itag": 399}]}, '
+             '"videoDetails": {"videoId": "' + YOUTUBE_ID + '"}};</script>'
+             '{"simpleText":"This action is turned off for content made for kids"}')
 
 
 class ShortFormsTests(unittest.TestCase):
@@ -84,6 +92,54 @@ class ShortFormsTests(unittest.TestCase):
             with self.assertRaisesRegex(Exception, 'DWNL_ACCESS_RESTRICTED'):
                 transport._YouTube(None)._extract_player_response('web')
             upstream.assert_called_once_with('web')
+
+    def players(self, webpage, answers):
+        """Runs the pinned upstream client loop with canned player responses."""
+        asked = []
+
+        def answer(extractor, client, *args, **kwargs):
+            asked.append(client)
+            if isinstance(answers[client], Exception):
+                raise answers[client]
+            return copy.deepcopy(answers[client])
+        with YoutubeDL({'quiet': True, 'no_warnings': True, 'js_runtimes': {}}, auto_init=False) as downloader, \
+                patch.object(downloader, 'urlopen', side_effect=AssertionError('offline test attempted network')), \
+                patch.object(transport.YoutubeIE, '_extract_player_response', answer), \
+                patch.object(transport.YoutubeIE, '_download_ytcfg', return_value={}) as config, \
+                patch.object(transport.YoutubeIE, '_extract_player_url', return_value=None), \
+                patch.object(transport.YoutubeIE, '_download_player_url', return_value=None):
+            extractor = transport._YouTube(downloader)
+            # A usable JS runtime is what makes upstream queue its embedded client.
+            extractor._jsc_director = unittest.mock.Mock(providers={'fixture': unittest.mock.Mock(is_available=lambda: True)})
+            responses, _ = extractor._extract_player_responses(['visionos', 'web'], YOUTUBE_ID, webpage, 'web', {}, False)
+        self.assertFalse({'web_embedded', 'tv_downgraded'} & {call.args[0] for call in config.call_args_list})
+        return asked, responses
+
+    def test_made_for_kids_video_uses_the_one_extra_public_client(self):
+        response = lambda status, **data: {'playabilityStatus': {'status': status}, 'videoDetails': {'videoId': YOUTUBE_ID}, 'streamingData': data}
+        answers = {'visionos': response('UNPLAYABLE'), 'ios_producer': response('OK', adaptiveFormats=[{'itag': 137}])}
+        asked, responses = self.players(KIDS_PAGE, answers)
+        self.assertEqual(asked, ['visionos', 'ios_producer'], 'embedded and TV fallbacks are skipped, not requested')
+        self.assertEqual([f['itag'] for r in responses for f in (r['streamingData'] or {}).get('adaptiveFormats', [])], [399, 137])
+
+    def test_other_videos_never_reach_the_extra_client(self):
+        response = lambda status, **data: {'playabilityStatus': {'status': status}, 'videoDetails': {'videoId': YOUTUBE_ID}, 'streamingData': data}
+        usable = response('OK', adaptiveFormats=[{'itag': 137}])
+        for webpage, visionos in ((KIDS_PAGE, usable), ('ordinary', response('UNPLAYABLE')), ('ordinary', usable)):
+            with self.subTest(webpage=webpage, status=visionos['playabilityStatus']):
+                asked, _ = self.players(webpage, {'visionos': visionos, 'web': response('OK')})
+                self.assertNotIn('ios_producer', asked)
+
+    def test_words_on_the_page_do_not_turn_a_refused_video_into_one_for_kids(self):
+        response = lambda status, **data: {'playabilityStatus': {'status': status}, 'videoDetails': {'videoId': YOUTUBE_ID}, 'streamingData': data}
+        blocked = KIDS_PAGE.replace('"OK"', '"UNPLAYABLE"')
+        for webpage in ('This video is NOT made for kids', 'title: slime made for kids', blocked):
+            with self.subTest(webpage=webpage), self.assertRaisesRegex(Exception, 'DWNL_ACCESS_RESTRICTED'):
+                self.players(webpage, {'visionos': response('UNPLAYABLE'), 'web': response('OK')})
+
+    def test_a_video_for_kids_needs_a_real_refusal_first(self):
+        asked, _ = self.players(KIDS_PAGE, {'visionos': ExtractorError('timed out')})
+        self.assertEqual(asked, ['visionos'])
 
 
 if __name__ == '__main__':

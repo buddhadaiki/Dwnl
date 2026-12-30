@@ -2,7 +2,7 @@
 
 <img src="docs/branding/dwnl-logo.png" width="96" height="96" alt="Logo Dwnl: mão vermelha fazendo o sinal do rock e apontando para baixo">
 
-Baixe vídeos e músicas do YouTube, Instagram, TikTok e X no Windows. Cole o link, escolha a qualidade em MP4 ou o MP3 e pronto. Uma extensão opcional do Chrome permite baixar direto da aba aberta.
+Baixe vídeos, fotos e músicas do YouTube, Instagram, TikTok e X no Windows. Cole o link, escolha a qualidade em MP4 ou o MP3 e pronto; em posts com fotos, marque quais você quer. Uma extensão opcional do Chrome permite baixar direto da aba aberta.
 
 Tudo roda no seu computador: sem conta, sem servidor e sem telemetria. O Dwnl só fala com os sites dos links que você cola e, quando você pede, com o GitHub para buscar atualizações.
 
@@ -27,6 +27,8 @@ O instalador não tem assinatura digital, então o Windows pode mostrar um aviso
 ## Usar
 
 - Cole um link: ele é analisado na hora. Escolha a qualidade do vídeo (MP4) ou o MP3 (128, 192 ou 320 kbps) e clique em **Baixar**.
+- Posts com várias fotos ou vídeos (Instagram, TikTok e X) abrem uma grade com miniaturas, tudo já marcado. Desmarque o que não quiser e clique em **Baixar selecionados**. Cada item vira um arquivo; o som de um slideshow do TikTok sai em MP3.
+- GIF do X é um vídeo sem som: baixa em MP4, ou em `.gif` se você escolher.
 - Um download por vez; os outros esperam na fila, que continua salva mesmo se o app fechar.
 - Os arquivos vão para `Downloads\Dwnl`. Os concluídos aparecem em **Recentes**, com **Mostrar na pasta**.
 - Em **Ver histórico** dá para renomear um arquivo, tirar um registro da lista (o arquivo fica na pasta) ou tentar de novo um download que falhou.
@@ -43,8 +45,9 @@ Mais detalhes no [guia de instalação e uso](release/INSTALL.desktop.pt-BR.md).
 
 ## Limites
 
-- Só vídeos individuais, incluindo Shorts e Reels; playlists e canais não.
-- Vídeos que exigem login, têm DRM ou são bloqueados pelo site não são baixados: o Dwnl avisa e para.
+- Só um post ou vídeo por link, incluindo Shorts, Reels, carrosséis e slideshows; playlists, canais, perfis e stories não.
+- O que exige login, tem DRM ou é bloqueado pelo site não é baixado: o Dwnl avisa e para. No X isso inclui posts sensíveis e de contas protegidas.
+- O X é lido pelo acesso de visitante do próprio site, sem conta. O X não documenta esse caminho e pode fechá-lo sem aviso.
 - Um download interrompido recomeça do início.
 - Cada download tem limite de 5 GB.
 - A disponibilidade depende de cada site e de cada vídeo.
@@ -78,7 +81,7 @@ $env:GOTOOLCHAIN = 'local'; $env:CGO_ENABLED = '0'
 
 Defina `DWNL_MEDIA_BIN` com uma pasta que tenha os quatro executáveis para rodar também os testes com binários reais.
 
-Medições e evidências ficam em [`docs/validation/`](docs/validation/), por exemplo a [inicialização mais rápida](docs/validation/2026-11-07-startup.md) e o [app desktop](docs/validation/2026-10-19-desktop.md). Há também uma versão experimental para Ubuntu 24.04+ com o host legado: veja [a instalação no Ubuntu](release/INSTALL.ubuntu.pt-BR.md) e `tools/release-linux.ps1`.
+Medições e evidências ficam em [`docs/validation/`](docs/validation/), por exemplo a [inicialização mais rápida](docs/validation/2026-11-07-startup.md), o [app desktop](docs/validation/2026-10-19-desktop.md) e [fotos, GIF e X](docs/validation/2026-12-30-photos-and-x.md). Há também uma versão experimental para Ubuntu 24.04+ com o host legado: veja [a instalação no Ubuntu](release/INSTALL.ubuntu.pt-BR.md) e `tools/release-linux.ps1`.
 
 ## Créditos
 

@@ -5,7 +5,7 @@ import { mountPopup, type PopupOptions } from '../src/popup.js';
 import { NativeTransportError } from '../src/controller.js';
 import { createInitialState, reduceState } from '../src/state.js';
 import type { Dependency, JobEvent, NativeClient, Operation, PayloadByOperation, ProtocolError, Response } from '../src/protocol.js';
-import { analysis, choices, handshake, job, response, startFailure } from './fixtures.js';
+import { analysis, choices, gif, handshake, job, photo, post, response, sound, startFailure } from './fixtures.js';
 
 const html = readFileSync('extension/popup.html', 'utf8');
 const availableDependencies: Dependency[] = [
@@ -68,6 +68,30 @@ describe('Portuguese popup', () => {
     host.media = analysis(choices, false); await analyze();
     expect(element<HTMLButtonElement>('mode-mp3').disabled).toBe(true);
     expect(element('mp3-reason').textContent).toContain('não tem áudio');
+  });
+  it('names a photo by its size and file type and saves it as it is', async () => {
+    const host = new HostFixture(); host.media = post(photo('item-1', 4000, 3000), gif('item-2'), sound('item-3')); await setup(host); await analyze();
+    expect([...element<HTMLSelectElement>('quality').options].map(option => option.textContent)).toEqual(['Selecione uma qualidade', '4000 × 3000 · JPG']);
+    expect(element<HTMLSelectElement>('quality').value).toBe('item-1-jpg');
+    expect(element('media-detail').textContent).toBe('Foto');
+    expect(element('mode-video').textContent).toBe('Foto');
+    expect(element<HTMLButtonElement>('mode-mp3').disabled).toBe(true);
+    expect(element('quality-note').textContent).toBe('Arquivo original, sem conversão.');
+    expect(element('start').textContent).toBe('Salvar foto');
+    element<HTMLButtonElement>('start').click(); await tick();
+    expect(host.requests.find(request => request.operation === 'start')?.payload).toMatchObject({ itemId: 'item-1', mode: 'video', videoOptionId: 'item-1-jpg' });
+  });
+  it('offers a GIF as MP4 first and a sound only as MP3', async () => {
+    const host = new HostFixture(); host.media = { ...post(photo('item-1'), gif('item-2'), sound('item-3')), omittedMetadata: true }; await setup(host); await analyze();
+    expect(element('quality-note').textContent).toContain('Parte deste post não pôde ser lida e ficou de fora.');
+    element<HTMLSelectElement>('item').value = 'item-2'; element('item').dispatchEvent(new Event('change'));
+    expect([...element<HTMLSelectElement>('quality').options].map(option => option.textContent).slice(1)).toEqual(['Qualidade padrão', 'GIF (arquivo .gif)']);
+    expect(element<HTMLSelectElement>('quality').value).toBe('item-2-mp4');
+    expect(element('start').textContent).toBe('Salvar GIF');
+    element<HTMLSelectElement>('item').value = 'item-3'; element('item').dispatchEvent(new Event('change'));
+    expect(element<HTMLButtonElement>('mode-video').disabled).toBe(true);
+    expect(element('mode-mp3').getAttribute('aria-pressed')).toBe('true');
+    expect(element<HTMLButtonElement>('start').disabled).toBe(false);
   });
   it('requires an explicit higher-than-1080 or unknown quality choice and names the MP4 output', async () => {
     const host = new HostFixture(); host.media = analysis([{ ...choices[0], height: 2160, width: 3840 }]); await setup(host); await analyze();

@@ -14,6 +14,7 @@ import (
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 var timestampPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$`)
 var hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var thumbnailPattern = regexp.MustCompile(`^data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}$`)
 var authorityPattern = regexp.MustCompile(`^[A-Za-z0-9.-]+(:443)?$`)
 
 func validPercentEscapes(s string) bool {
@@ -383,14 +384,14 @@ func DecodeMessage(data []byte) (Message, error) {
 
 func (v *validator) protocolError(value any) {
 	m := v.object(value, "code message retryable", "")
-	v.enum(m["code"], "INVALID_MESSAGE MESSAGE_TOO_LARGE INCOMPATIBLE_PROTOCOL UNKNOWN_OPERATION INVALID_SELECTION SESSION_ENDED ANALYSIS_EXPIRED INVALID_CURSOR BUSY REQUEST_CONFLICT UNKNOWN_JOB DEPENDENCY_UNAVAILABLE MP3_UNAVAILABLE NO_AUDIO ACCESS_RESTRICTED NETWORK_ERROR NETWORK_POLICY_BLOCKED DESTINATION_ERROR DISK_FULL ENGINE_ERROR CANCEL_FAILED INVALID_OUTPUT INTERNAL_ERROR")
+	v.enum(m["code"], "INVALID_MESSAGE MESSAGE_TOO_LARGE INCOMPATIBLE_PROTOCOL UNKNOWN_OPERATION INVALID_SELECTION SESSION_ENDED ANALYSIS_EXPIRED INVALID_CURSOR BUSY REQUEST_CONFLICT UNKNOWN_JOB DEPENDENCY_UNAVAILABLE MP3_UNAVAILABLE NO_AUDIO NO_MEDIA ACCESS_RESTRICTED NETWORK_ERROR NETWORK_POLICY_BLOCKED DESTINATION_ERROR DISK_FULL ENGINE_ERROR CANCEL_FAILED INVALID_OUTPUT INTERNAL_ERROR")
 	v.text(m["message"], 4096)
 	v.boolean(m["retryable"])
 }
 func (v *validator) videoChoice(value any) string {
 	m := v.object(value, "optionId container videoCodec hasAudio sizeEstimated", "width height audioCodec sizeBytes audioUnknown")
 	id := v.id(m["optionId"])
-	v.enum(m["container"], "mp4 webm mkv")
+	v.enum(m["container"], "mp4 webm mkv jpg png gif")
 	v.text(m["videoCodec"], 512)
 	v.optionalText(m, "audioCodec", 512)
 	v.boolean(m["hasAudio"])
@@ -425,7 +426,7 @@ func (v *validator) videoChoices(value any) {
 	}
 }
 func (v *validator) mediaItem(value any) string {
-	m := v.object(value, "itemId title hasAudio videoChoices omittedMetadata", "durationSeconds formatsCursor audioUnknown")
+	m := v.object(value, "itemId title hasAudio videoChoices omittedMetadata", "durationSeconds formatsCursor audioUnknown thumbnail")
 	id := v.id(m["itemId"])
 	v.text(m["title"], 4096)
 	v.boolean(m["hasAudio"])
@@ -435,6 +436,9 @@ func (v *validator) mediaItem(value any) string {
 	v.videoChoices(m["videoChoices"])
 	v.boolean(m["omittedMetadata"])
 	v.optionalID(m, "formatsCursor")
+	if has(m, "thumbnail") && !thumbnailPattern.MatchString(v.text(m["thumbnail"], MaxThumbnailLength)) {
+		v.fail(InvalidMessage, "Invalid thumbnail")
+	}
 	if has(m, "durationSeconds") {
 		v.positive(m["durationSeconds"])
 	}
@@ -616,7 +620,7 @@ func (v *validator) progress(value any) string {
 func (v *validator) completedFile(value any) {
 	m := v.object(value, "path format sizeBytes sha256", "videoCodec audioCodec mp3BitrateKbps")
 	v.text(m["path"], 4096)
-	format := v.enum(m["format"], "mp4 webm mkv mp3")
+	format := v.enum(m["format"], "mp4 webm mkv mp3 jpg png gif")
 	v.integer(m["sizeBytes"], 1)
 	hash, ok := m["sha256"].(string)
 	if !ok || !hashPattern.MatchString(hash) {
@@ -634,6 +638,9 @@ func (v *validator) completedFile(value any) {
 		v.bitrate(m["mp3BitrateKbps"])
 	} else if has(m, "mp3BitrateKbps") {
 		v.fail(InvalidMessage, "MP3 bitrate requires MP3 output")
+	}
+	if (format == "jpg" || format == "png" || format == "gif") && has(m, "audioCodec") {
+		v.fail(InvalidMessage, "Image output forbids audio codec")
 	}
 }
 

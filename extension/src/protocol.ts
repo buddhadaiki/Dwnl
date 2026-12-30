@@ -5,16 +5,16 @@ export const MP3_BITRATES = [128, 192, 320] as const;
 export type MP3Bitrate = (typeof MP3_BITRATES)[number];
 export type Operation = "handshake" | "analyze" | "listFormats" | "chooseDestination" | "start" | "status" | "reconcile" | "cancel";
 export type JobState = "analyzing" | "ready" | "downloading" | "muxing" | "converting" | "saving" | "completed" | "canceling" | "canceled" | "failed" | "interrupted";
-export type ErrorCode = "INVALID_MESSAGE" | "MESSAGE_TOO_LARGE" | "INCOMPATIBLE_PROTOCOL" | "UNKNOWN_OPERATION" | "INVALID_SELECTION" | "SESSION_ENDED" | "ANALYSIS_EXPIRED" | "INVALID_CURSOR" | "BUSY" | "REQUEST_CONFLICT" | "UNKNOWN_JOB" | "DEPENDENCY_UNAVAILABLE" | "MP3_UNAVAILABLE" | "NO_AUDIO" | "ACCESS_RESTRICTED" | "NETWORK_ERROR" | "NETWORK_POLICY_BLOCKED" | "DESTINATION_ERROR" | "DISK_FULL" | "ENGINE_ERROR" | "CANCEL_FAILED" | "INVALID_OUTPUT" | "INTERNAL_ERROR";
+export type ErrorCode = "INVALID_MESSAGE" | "MESSAGE_TOO_LARGE" | "INCOMPATIBLE_PROTOCOL" | "UNKNOWN_OPERATION" | "INVALID_SELECTION" | "SESSION_ENDED" | "ANALYSIS_EXPIRED" | "INVALID_CURSOR" | "BUSY" | "REQUEST_CONFLICT" | "UNKNOWN_JOB" | "DEPENDENCY_UNAVAILABLE" | "MP3_UNAVAILABLE" | "NO_AUDIO" | "NO_MEDIA" | "ACCESS_RESTRICTED" | "NETWORK_ERROR" | "NETWORK_POLICY_BLOCKED" | "DESTINATION_ERROR" | "DISK_FULL" | "ENGINE_ERROR" | "CANCEL_FAILED" | "INVALID_OUTPUT" | "INTERNAL_ERROR";
 export interface ProtocolError { code: ErrorCode; message: string; retryable: boolean }
 export interface Dependency { name: "yt-dlp" | "deno" | "ffmpeg" | "ffprobe"; version: string; available: boolean }
 export interface Capabilities { video: boolean; mp3: boolean; networkAccess: boolean }
 export interface Destination { destinationId: string; label: string }
-export interface VideoChoice { optionId: string; container: "mp4" | "webm" | "mkv"; width?: number; height?: number; videoCodec: string; audioCodec?: string; hasAudio: boolean; audioUnknown?: boolean; sizeBytes?: number; sizeEstimated: boolean }
-export interface MediaItem { itemId: string; title: string; durationSeconds?: number; hasAudio: boolean; audioUnknown?: boolean; videoChoices: VideoChoice[]; formatsCursor?: string; omittedMetadata: boolean }
+export interface VideoChoice { optionId: string; container: "mp4" | "webm" | "mkv" | "jpg" | "png" | "gif"; width?: number; height?: number; videoCodec: string; audioCodec?: string; hasAudio: boolean; audioUnknown?: boolean; sizeBytes?: number; sizeEstimated: boolean }
+export interface MediaItem { itemId: string; title: string; durationSeconds?: number; hasAudio: boolean; audioUnknown?: boolean; videoChoices: VideoChoice[]; formatsCursor?: string; omittedMetadata: boolean; thumbnail?: string }
 export interface Analysis { analysisId: string; hostSessionId: string; sourceUrl: string; expiresAt: string; items: MediaItem[]; omittedMetadata: boolean }
 export interface Progress { stage: "downloading" | "muxing" | "converting" | "saving"; completedBytes?: number; totalBytes?: number; processedSeconds?: number; durationSeconds?: number; percent?: number }
-export interface CompletedFile { path: string; format: "mp4" | "webm" | "mkv" | "mp3"; sizeBytes: number; sha256: string; videoCodec?: string; audioCodec?: string; mp3BitrateKbps?: MP3Bitrate }
+export interface CompletedFile { path: string; format: "mp4" | "webm" | "mkv" | "mp3" | "jpg" | "png" | "gif"; sizeBytes: number; sha256: string; videoCodec?: string; audioCodec?: string; mp3BitrateKbps?: MP3Bitrate }
 // Internal resolved engine input, never accepted by decodeRequest.
 export interface DownloadPlan { requestId: string; hostSessionId: string; jobId: string; analysis: Analysis; item: MediaItem; mode: "video" | "mp3"; videoChoice?: VideoChoice; mp3BitrateKbps?: MP3Bitrate; destinationId: string; destinationPath: string; workDir: string }
 export interface JobSnapshot { hostSessionId: string; jobId: string; startRequestId: string; sequence: number; state: JobState; progress?: Progress; completedFile?: CompletedFile; error?: ProtocolError }
@@ -77,7 +77,7 @@ const nullable = (rule: Rule): Rule => value => { if (value !== null) rule(value
 const operations: Operation[] = ["handshake", "analyze", "listFormats", "chooseDestination", "start", "status", "reconcile", "cancel"];
 const states: JobState[] = ["analyzing", "ready", "downloading", "muxing", "converting", "saving", "completed", "canceling", "canceled", "failed", "interrupted"];
 const terminalStates: JobState[] = ["completed", "canceled", "failed", "interrupted"];
-const errorCodes: ErrorCode[] = ["INVALID_MESSAGE", "MESSAGE_TOO_LARGE", "INCOMPATIBLE_PROTOCOL", "UNKNOWN_OPERATION", "INVALID_SELECTION", "SESSION_ENDED", "ANALYSIS_EXPIRED", "INVALID_CURSOR", "BUSY", "REQUEST_CONFLICT", "UNKNOWN_JOB", "DEPENDENCY_UNAVAILABLE", "MP3_UNAVAILABLE", "NO_AUDIO", "ACCESS_RESTRICTED", "NETWORK_ERROR", "NETWORK_POLICY_BLOCKED", "DESTINATION_ERROR", "DISK_FULL", "ENGINE_ERROR", "CANCEL_FAILED", "INVALID_OUTPUT", "INTERNAL_ERROR"];
+const errorCodes: ErrorCode[] = ["INVALID_MESSAGE", "MESSAGE_TOO_LARGE", "INCOMPATIBLE_PROTOCOL", "UNKNOWN_OPERATION", "INVALID_SELECTION", "SESSION_ENDED", "ANALYSIS_EXPIRED", "INVALID_CURSOR", "BUSY", "REQUEST_CONFLICT", "UNKNOWN_JOB", "DEPENDENCY_UNAVAILABLE", "MP3_UNAVAILABLE", "NO_AUDIO", "NO_MEDIA", "ACCESS_RESTRICTED", "NETWORK_ERROR", "NETWORK_POLICY_BLOCKED", "DESTINATION_ERROR", "DISK_FULL", "ENGINE_ERROR", "CANCEL_FAILED", "INVALID_OUTPUT", "INTERNAL_ERROR"];
 const allowedHosts = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "instagram.com", "www.instagram.com", "tiktok.com", "www.tiktok.com", "vm.tiktok.com", "vt.tiktok.com", "x.com", "www.x.com", "twitter.com", "www.twitter.com"]);
 const sourceURL: Rule = value => {
   text(4096)(value);
@@ -94,7 +94,7 @@ const timestamp: Rule = value => {
 };
 const protocolError = structure({ code: oneOf(errorCodes), message: text(4096), retryable: bool });
 const destination = { destinationId: id, label: text(4096) };
-const videoChoice = structure({ optionId: id, container: oneOf(["mp4", "webm", "mkv"]), videoCodec: text(), hasAudio: bool, sizeEstimated: bool }, { width: positiveInt, height: positiveInt, audioCodec: text(), sizeBytes: uint, audioUnknown: bool }, value => {
+const videoChoice = structure({ optionId: id, container: oneOf(["mp4", "webm", "mkv", "jpg", "png", "gif"]), videoCodec: text(), hasAudio: bool, sizeEstimated: bool }, { width: positiveInt, height: positiveInt, audioCodec: text(), sizeBytes: uint, audioUnknown: bool }, value => {
   if (value.hasAudio === false) requireCondition(!Object.hasOwn(value, "audioCodec"));
   if (value.sizeEstimated === true) requireCondition(Object.hasOwn(value, "sizeBytes"));
 });
@@ -102,16 +102,18 @@ function uniqueIDs(values: unknown, key: string) {
   const ids = (values as Record<string, unknown>[]).map(value => value[key]);
   requireCondition(new Set(ids).size === ids.length);
 }
-const mediaItem = structure({ itemId: id, title: text(4096), hasAudio: bool, videoChoices: list(videoChoice), omittedMetadata: bool }, { durationSeconds: positive, formatsCursor: id, audioUnknown: bool }, value => uniqueIDs(value.videoChoices, "optionId"));
+const thumbnail: Rule = value => requireCondition(typeof value === "string" && value.length <= 16384 && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value));
+const mediaItem = structure({ itemId: id, title: text(4096), hasAudio: bool, videoChoices: list(videoChoice), omittedMetadata: bool }, { durationSeconds: positive, formatsCursor: id, audioUnknown: bool, thumbnail }, value => uniqueIDs(value.videoChoices, "optionId"));
 const analysis = structure({ analysisId: id, hostSessionId: id, sourceUrl: sourceURL, expiresAt: timestamp, items: list(mediaItem, 1), omittedMetadata: bool }, {}, value => uniqueIDs(value.items, "itemId"));
 const progress = structure({ stage: oneOf(["downloading", "muxing", "converting", "saving"]) }, { completedBytes: uint, totalBytes: positiveInt, processedSeconds: numeric(), durationSeconds: positive, percent: numeric(0, 100) }, value => {
   if (Object.hasOwn(value, "totalBytes")) requireCondition(Object.hasOwn(value, "completedBytes") && (value.completedBytes as number) <= (value.totalBytes as number));
   if (Object.hasOwn(value, "durationSeconds")) requireCondition(Object.hasOwn(value, "processedSeconds") && (value.processedSeconds as number) <= (value.durationSeconds as number));
   if (Object.hasOwn(value, "percent")) requireCondition(Object.hasOwn(value, "totalBytes") || Object.hasOwn(value, "durationSeconds"));
 });
-const completedFile = structure({ path: text(4096), format: oneOf(["mp4", "webm", "mkv", "mp3"]), sizeBytes: positiveInt, sha256: value => requireCondition(typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) }, { videoCodec: text(), audioCodec: text(), mp3BitrateKbps: oneOf(MP3_BITRATES) }, value => {
+const completedFile = structure({ path: text(4096), format: oneOf(["mp4", "webm", "mkv", "mp3", "jpg", "png", "gif"]), sizeBytes: positiveInt, sha256: value => requireCondition(typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) }, { videoCodec: text(), audioCodec: text(), mp3BitrateKbps: oneOf(MP3_BITRATES) }, value => {
   if (value.format === "mp3") requireCondition(value.audioCodec === "mp3" && Object.hasOwn(value, "mp3BitrateKbps") && !Object.hasOwn(value, "videoCodec"));
   else requireCondition(!Object.hasOwn(value, "mp3BitrateKbps"));
+  if (["jpg", "png", "gif"].includes(value.format as string)) requireCondition(!Object.hasOwn(value, "audioCodec"));
 });
 function stateDetails(value: Record<string, unknown>) {
   requireCondition((value.state === "completed") === Object.hasOwn(value, "completedFile"));

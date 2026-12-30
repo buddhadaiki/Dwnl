@@ -1,0 +1,65 @@
+# Fotos, carrosséis, GIF e a volta do X — 30/12/2026
+
+Pedido: o Twitter parou de baixar. Usar o DLPanda como referência e focar em TikTok, Instagram, X e YouTube.
+
+O desenho está em [`docs/superpowers/specs/2026-12-30-photos-and-x-design.md`](../superpowers/specs/2026-12-30-photos-and-x-design.md).
+
+## Como foi testado
+
+Uma cópia do app compilada com o código final, em outra pasta, com estado e destino próprios. Tem a janela verdadeira (WebView2), a fila verdadeira e os binários da instalação (yt-dlp 2026.08.19, Deno e FFmpeg). O Dwnl instalado não foi fechado nem alterado.
+
+A extensão foi testada de dois jeitos:
+- o painel real num navegador, com cliques, teclado e rolagem de verdade, contra um app simulado;
+- o cliente real da extensão falando com a cópia do app pela ponte real de Native Messaging.
+
+Os arquivos salvos foram conferidos com o FFprobe.
+
+## Downloads reais
+
+| Post | Resultado |
+|---|---|
+| X, vídeo de 5:24 | 720p e 360p oferecidos. Salvo em 360p: H.264 + AAC, 324,5 s |
+| X, 4 fotos | Escolhidas 2 de 4: 2048 × 1536 e 1536 × 2048 |
+| X, GIF | Salvo como `.gif`: 1280 × 578, 8 quadros |
+| X, post só de texto | "Este post não tem vídeo nem foto, ou não existe mais." |
+| Instagram, carrossel de 9 fotos e 1 vídeo | 10 miniaturas. Baixados só os itens marcados, pela janela e pela extensão |
+| TikTok, slideshow de 16 fotos | As 16 fotos e o som em MP3 |
+| TikTok, 3 vídeos | Salvos em 540 × 960, 540 × 960 e 576 × 1024 |
+| YouTube, vídeo comum | 240p: H.264 + AAC, 19 s |
+| YouTube, vídeo infantil | 480p: H.264 + AAC, 136 s |
+
+Também com o app de verdade:
+- **Fechar no meio:** o app foi fechado no meio do slideshow e reaberto. A fila voltou pausada e "Continuar fila" salvou os 17 arquivos, sem repetir nenhum.
+- **Cancelar o post:** "Cancelar os 16 itens do post" manteve a foto já salva e não deixou arquivo pela metade.
+- **Baixar de novo:** a busca refeita marcou só a foto cancelada.
+- **Pedido repetido:** o mesmo envio pela extensão, duas vezes, devolveu as mesmas tarefas.
+
+## Defeitos achados nesta validação
+
+**Vídeo do TikTok recusado depois de baixar.** O app exigia o tamanho exato que a página anuncia. O TikTok anuncia 576 × 1024, mas parte dos arquivos tem 540 × 960. Dos 4 vídeos medidos, 2 eram assim, e falhariam em toda tentativa com "O arquivo não passou na verificação". A regra existia desde a primeira versão do download. Agora o app aceita até 10% de diferença com a mesma proporção. Outra proporção ou outra qualidade continua sendo recusada (`TestListedSizeMayDifferSlightlyFromTheFile`).
+
+**Vídeo do TikTok sem legenda salvo como "Media".** Agora se chama `Vídeo de <usuário>`.
+
+**Uma busca por foto depois de reabrir o app.** Cada foto levava cerca de 13 s, porque repetia a busca do post. Agora os itens de um post dividem uma busca (`TestItemsOfAPostShareOneNewSearchAfterRestart`: 5 buscas para dois posts viraram 2).
+
+**Clique duplo na extensão.** Punha o post inteiro duas vezes na fila. Agora a seleção sai do painel depois do envio.
+
+**GIF do X na extensão.** Abria sem nada escolhido, com o botão desligado. Agora abre em MP4.
+
+Uma revisão independente também achou e confirmou problemas menores, todos corrigidos: foto JPEG progressiva válida recusada, miniatura maliciosa capaz de travar a busca, som com capa recusado, avisos fora da área visível e título comprido que escondia o número da foto.
+
+## Suítes automáticas
+
+- Go, `go test -p 1 ./... -count=1`: todos os 14 pacotes com testes passaram, com e sem os binários reais. `go vet` limpo.
+- Adaptador Python: 129 testes passaram.
+- Janela: 53 testes passaram. Typecheck limpo.
+- TypeScript: 355 passaram e 3 falharam. As falhas, e o arquivo `tests/integration/native.test.ts`, que não abre, dependem de arquivos ausentes nesta máquina: ZIPs do Deno e do FFmpeg, binários em `.tools/media` e `dwnl-test-harness.exe`.
+
+## Limites
+
+- **A rota do X pode fechar de novo.** O app usa o acesso de visitante do site, sem conta e sem cookies. O X não oferece isso como serviço, e os termos dele não permitem.
+- Post protegido ou sensível do X só foi testado com respostas simuladas.
+- Dois dos cinco vídeos do TikTok tentados para medir tamanho foram recusados pelo TikTok ao visitante. Não foi verificado se ainda existem.
+- As fotos de um post são baixadas uma por vez.
+- WebP e HEIC não são salvos.
+- A extensão não foi carregada no Chrome pessoal.

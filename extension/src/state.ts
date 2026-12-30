@@ -1,8 +1,9 @@
-import { decodeMessage, decodeRequest, type Analysis, type Destination, type HandshakeResult, type JobEvent, type JobSnapshot, type JobState, type MP3Bitrate, type ProtocolError, type Response, type StartPayload, type VideoChoice } from './protocol.js';
+import { decodeMessage, decodeRequest, type Analysis, type Destination, type HandshakeResult, type JobEvent, type JobSnapshot, type JobState, type MediaItem, type MP3Bitrate, type ProtocolError, type Response, type StartPayload, type VideoChoice } from './protocol.js';
+import { itemKind } from './post.js';
 export type ConnectionState = 'connecting' | 'connected' | 'missing-host' | 'incompatible' | 'disconnected' | 'error';
 export interface AppState {
   connection: ConnectionState; hostSessionId?: string; handshake?: HandshakeResult; analysis?: Analysis;
-  selectedItemId?: string; videoOptionId?: string; mode: 'video' | 'mp3'; bitrateKbps: MP3Bitrate;
+  selectedItemId?: string; videoOptionId?: string; mode: 'video' | 'mp3'; modeBeforeSound?: 'video' | 'mp3'; bitrateKbps: MP3Bitrate;
   destination?: Destination; job?: JobSnapshot; history: JobSnapshot[]; confirmation: 'confirmed' | 'checking' | 'unconfirmed';
   pendingStartRequestId?: string; pendingStartHostSessionId?: string; error?: ProtocolError;
   pendingStartPreviousConfirmation?: AppState['confirmation'];
@@ -18,10 +19,17 @@ export function chooseBestVideo(choices: VideoChoice[]): VideoChoice | undefined
   return choices.filter(choice => choice.height !== undefined && choice.height <= 1080)
     .sort((a, b) => b.height! - a.height! || (b.width ?? 0) - (a.width ?? 0) || compatibility(b) - compatibility(a))[0];
 }
+function defaultVideo(item: MediaItem): VideoChoice | undefined {
+  // A photo has only its own size, and a GIF is offered as MP4 first, though X states no size for it.
+  const kind = itemKind(item), clips = item.videoChoices.filter(choice => choice.container !== 'gif');
+  return kind === 'photo' ? item.videoChoices[0] : chooseBestVideo(clips) ?? (kind === 'gif' ? clips[0] : undefined);
+}
 export function selectItem(state: AppState, itemId: string): AppState {
   const item = state.analysis?.items.find(value => value.itemId === itemId);
   if (!item) return state;
-  return { ...state, selectedItemId: itemId, videoOptionId: chooseBestVideo(item.videoChoices)?.optionId, mode: item.hasAudio || item.audioUnknown ? state.mode : 'video' };
+  // A sound is always MP3, which nobody chose for the item that comes after it.
+  const sound = itemKind(item) === 'audio', chosen = state.modeBeforeSound ?? state.mode;
+  return { ...state, selectedItemId: itemId, videoOptionId: defaultVideo(item)?.optionId, mode: sound ? 'mp3' : item.hasAudio || item.audioUnknown ? chosen : 'video', modeBeforeSound: sound ? chosen : undefined };
 }
 function applySnapshot(state: AppState, snapshot: JobSnapshot, authoritative = false): AppState {
   if (isTerminal(snapshot.state) && state.clearedJob?.hostSessionId === snapshot.hostSessionId && state.clearedJob.jobId === snapshot.jobId) return { ...state, job: state.job?.jobId === snapshot.jobId ? undefined : state.job, confirmation: state.pendingStartRequestId ? 'checking' : 'confirmed' };

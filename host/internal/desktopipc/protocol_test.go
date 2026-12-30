@@ -8,7 +8,7 @@ import (
 )
 
 func TestDecodeBoundaries(t *testing.T) {
-	for _, s := range []string{`{"version":2,"id":"one","method":"snapshot","payload":{}}`, `{"version":2,"id":"job-1","method":"enqueue","payload":{}}`} {
+	for _, s := range []string{`{"version":2,"id":"one","method":"snapshot","payload":{}}`, `{"version":2,"id":"job-1","method":"enqueue","payload":{}}`, `{"version":2,"id":"job-2","method":"enqueueItems","payload":{}}`} {
 		if _, e := Decode([]byte(s)); e != nil {
 			t.Fatal(e)
 		}

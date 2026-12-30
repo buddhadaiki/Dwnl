@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -34,6 +35,8 @@ type extractedItem struct {
 	DRM          bool              `json:"has_drm"`
 	Formats      []extractedFormat `json:"formats"`
 	Entries      []json.RawMessage `json:"entries"`
+	// Post items the adapter left out. Only the top level reports it.
+	Omitted int `json:"omitted"`
 }
 
 func hasCodec(c string) bool { return c != "" && c != "none" }
@@ -118,7 +121,7 @@ func audioRate(f extractedFormat) float64 {
 func bestAudioOnly(formats []extractedFormat, accept func(string) bool) *extractedFormat {
 	var best *extractedFormat
 	for i, f := range formats {
-		if f.DRM || hasCodec(f.VCodec) || !hasCodec(f.ACodec) || !accept(f.ACodec) {
+		if f.DRM || f.image() || hasCodec(f.VCodec) || !hasCodec(f.ACodec) || !accept(f.ACodec) {
 			continue
 		}
 		if best == nil || audioRate(f) > audioRate(*best) || audioRate(f) == audioRate(*best) && strings.HasSuffix(best.ID, "-drc") && !strings.HasSuffix(f.ID, "-drc") {
@@ -134,10 +137,28 @@ type videoPick struct {
 	audio *extractedFormat
 }
 
+func (p videoPick) container() string {
+	if p.video.image() {
+		return p.video.Ext
+	}
+	return videoContainer
+}
+
 // videoPicks offers one MP4 download per resolution. Extractors list every
 // size once per codec, CDN and protocol, which only confuses the choice, so
-// each size keeps its most compatible, directly downloadable format.
-func videoPicks(formats []extractedFormat) []videoPick {
+// each size keeps its most compatible, directly downloadable format. Photos
+// and the GIF version of a clip follow, each as its own silent choice.
+func videoPicks(all []extractedFormat) []videoPick {
+	var formats []extractedFormat
+	var images []videoPick
+	for _, f := range all {
+		if !f.image() {
+			formats = append(formats, f)
+		} else if !f.DRM && hasCodec(f.VCodec) {
+			f.ACodec = "none"
+			images = append(images, videoPick{video: f})
+		}
+	}
 	hasH264, copyable := false, false
 	for _, f := range formats {
 		if !f.DRM && hasCodec(f.VCodec) {
@@ -195,12 +216,16 @@ func videoPicks(formats []extractedFormat) []videoPick {
 		}
 		picks = append(picks, pick)
 	}
-	return picks
+	return append(picks, images...)
 }
 
 // pickSize adds the separate audio track to the video size; an unknown part
-// leaves the total unknown rather than understating it.
+// leaves the total unknown rather than understating it. A GIF lists the size of
+// the MP4 it is made from, which says nothing about the result.
 func pickSize(p videoPick) (*uint64, bool) {
+	if p.container() == gifContainer {
+		return nil, false
+	}
 	size := func(f extractedFormat) (*uint64, bool) {
 		if n := positiveUint(f.Size); n != nil {
 			return n, false
@@ -255,7 +280,7 @@ func ParseMetadata(raw []byte) ([]contracts.MediaItem, error) {
 		if item.ID == "" || len(item.Formats) > 4096 {
 			return nil, protocolError(contracts.EngineError, "The extractor did not provide a usable media item.")
 		}
-		title := item.Title
+		title := oneLine(item.Title)
 		omitted := false
 		if title == "" {
 			title = "Media"
@@ -273,7 +298,7 @@ func ParseMetadata(raw []byte) ([]contracts.MediaItem, error) {
 			m.DurationSeconds = &duration
 		}
 		for _, f := range item.Formats {
-			if f.DRM {
+			if f.DRM || f.image() {
 				continue
 			}
 			if hasCodec(f.ACodec) {
@@ -289,7 +314,7 @@ func ParseMetadata(raw []byte) ([]contracts.MediaItem, error) {
 			if pick.audio != nil {
 				a = pick.audio.ACodec
 			}
-			choice := contracts.VideoChoice{OptionID: fmt.Sprintf("option-%d", len(m.VideoChoices)+1), Container: videoContainer, VideoCodec: f.VCodec, HasAudio: hasCodec(a), Width: positiveUint(f.Width), Height: positiveUint(f.Height)}
+			choice := contracts.VideoChoice{OptionID: fmt.Sprintf("option-%d", len(m.VideoChoices)+1), Container: pick.container(), VideoCodec: f.VCodec, HasAudio: hasCodec(a), Width: positiveUint(f.Width), Height: positiveUint(f.Height)}
 			if a == "unknown" {
 				choice.HasAudio = false
 				choice.AudioUnknown = true
@@ -306,4 +331,15 @@ func ParseMetadata(raw []byte) ([]contracts.MediaItem, error) {
 		return nil, protocolError(contracts.AccessRestricted, "No public media item was returned.")
 	}
 	return out, nil
+}
+
+// oneLine turns the line breaks and control characters of a title into spaces:
+// it names a file and a row, and the extension accepts no others.
+func oneLine(title string) string {
+	return strings.TrimFunc(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, title), func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' })
 }

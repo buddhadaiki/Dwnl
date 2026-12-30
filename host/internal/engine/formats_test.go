@@ -4,7 +4,10 @@ import (
 	"context"
 	"dwnl/host/internal/contracts"
 	"dwnl/host/internal/testutil"
+	"encoding/json"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -126,4 +129,88 @@ func TestSizesAreGroupedByTheResolutionPeopleName(t *testing.T) {
 func TestVP8IsOfferedOnlyWithoutMP4CompatibleVideo(t *testing.T) {
 	item, picks := analyzeFixture(t, `{"id":"owned","formats":[{"format_id":"old","vcodec":"vp8","acodec":"vorbis","width":640,"height":360}]}`)
 	checkPicks(t, item, picks, []wantPick{{"old", "old", 360}})
+}
+
+const (
+	photoFormat = `{"format_id":"photo","ext":"jpg","vcodec":"mjpeg","acodec":"none","width":4000,"height":4000,"tbr":90000,"protocol":"https"}`
+	gifFormat   = `{"format_id":"gif","ext":"gif","vcodec":"unknown","acodec":"unknown","width":8000,"height":8000,"tbr":90000,"filesize":100,"protocol":"https"}`
+)
+
+func TestPhotosAndGIFNeverChangeTheVideoChoices(t *testing.T) {
+	for name, fixture := range map[string]string{
+		"tiktok":  tiktokFormats,
+		"youtube": youtubeFormats,
+		"vp8":     `{"id":"owned","formats":[{"format_id":"old","vcodec":"vp8","acodec":"vorbis","width":640,"height":360}]}`,
+		"unsized": `{"id":"owned","formats":[{"format_id":"v","vcodec":"avc1","acodec":"aac"}]}`,
+		"silent":  `{"id":"owned","formats":[{"format_id":"v","vcodec":"h264","acodec":"none","width":640,"height":360}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			before, err := ParseMetadata([]byte(fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mixed := strings.Replace(fixture, `"formats":[`, `"formats":[`+photoFormat+`,`+gifFormat+`,`, 1)
+			after, err := ParseMetadata([]byte(mixed))
+			if err != nil {
+				t.Fatal(err)
+			}
+			videos := len(before[0].VideoChoices)
+			if len(after[0].VideoChoices) != videos+2 || !reflect.DeepEqual(after[0].VideoChoices[:videos], before[0].VideoChoices) {
+				t.Fatalf("before=%+v after=%+v", before[0].VideoChoices, after[0].VideoChoices)
+			}
+			if after[0].HasAudio != before[0].HasAudio || after[0].AudioUnknown != before[0].AudioUnknown {
+				t.Fatalf("audio changed: %+v", after[0])
+			}
+			for i, container := range []string{"jpg", "gif"} {
+				c := after[0].VideoChoices[videos+i]
+				if c.Container != container || c.HasAudio || c.AudioUnknown || c.AudioCodec != "" {
+					t.Fatalf("image choice=%+v", c)
+				}
+				// The size listed for a GIF is that of the MP4 it is made from.
+				if container == "gif" && c.SizeBytes != nil {
+					t.Fatalf("GIF size=%d", *c.SizeBytes)
+				}
+			}
+		})
+	}
+}
+
+func TestPhotoItemHasOneChoiceAndNoSound(t *testing.T) {
+	item, picks := analyzeFixture(t, `{"id":"owned","title":"Foto","formats":[`+strings.Replace(photoFormat, `"acodec":"none"`, `"acodec":"unknown"`, 1)+`]}`)
+	if item.HasAudio || item.AudioUnknown || item.DurationSeconds != nil || len(item.VideoChoices) != 1 {
+		t.Fatalf("item=%+v", item)
+	}
+	c := item.VideoChoices[0]
+	if c.Container != "jpg" || c.VideoCodec != "mjpeg" || c.HasAudio || c.AudioUnknown || *c.Width != 4000 || *c.Height != 4000 || picks[c.OptionID] != (remotePick{VideoID: "photo"}) {
+		t.Fatalf("choice=%+v pick=%+v", c, picks[c.OptionID])
+	}
+}
+
+func TestImagesAreNeverTheMP3Source(t *testing.T) {
+	var item extractedItem
+	if err := json.Unmarshal([]byte(`{"formats":[`+gifFormat+`,{"format_id":"still","ext":"png","vcodec":"none","acodec":"unknown","tbr":9000}]}`), &item); err != nil {
+		t.Fatal(err)
+	}
+	if got := audioFormat(item.Formats); got != "" {
+		t.Fatalf("MP3 source=%q", got)
+	}
+}
+
+// The extension refuses a whole answer over one line break in a title, and a
+// caption from TikTok may bring one.
+func TestTitlesAreOneLineOfText(t *testing.T) {
+	for raw, want := range map[string]string{
+		`Praia\nno  fim de tarde\u0000#2\n`: "Praia no  fim de tarde #2",
+		`\n \t\ufeff`:                       "Media",
+		``:                                  "Media",
+		`Caf\u00e9 \ud83c\udf0a`:            "Caf\u00e9 \U0001F30A",
+	} {
+		items, err := ParseMetadata([]byte(`{"id":"owned","title":"` + raw + `","formats":[{"format_id":"v","ext":"mp4","vcodec":"h264","acodec":"aac","width":1280,"height":720}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if items[0].Title != want {
+			t.Errorf("%q: %q", raw, items[0].Title)
+		}
+	}
 }

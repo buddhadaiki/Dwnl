@@ -1,5 +1,5 @@
 import type { BrowserAPI, BrowserPort } from './browser.js';
-import { decodeMessage, decodeRequest, HOST_NAME, MAX_MESSAGE_BYTES, ProtocolDecodeError, type Analysis, type Capabilities, type CompletedFile, type Dependency, type Destination, type ListFormatsResult, type Progress, type StartPayload, type VideoChoice } from './protocol.js';
+import { decodeMessage, decodeRequest, HOST_NAME, MAX_MESSAGE_BYTES, ProtocolDecodeError, type Analysis, type Capabilities, type CompletedFile, type Dependency, type Destination, type ListFormatsResult, type MP3Bitrate, type Progress, type StartPayload, type VideoChoice } from './protocol.js';
 
 export const DESKTOP_PORT = 'dwnl-desktop-v2';
 // The worker keeps the outcome of the latest search here, so a panel that
@@ -16,18 +16,22 @@ export function searchOutcome(value: unknown): SearchOutcome | undefined {
 // The app keeps an analysis for 10 minutes; one with under a minute left is not
 // worth showing, since choosing a quality and sending it would race the expiry.
 export function analysisExpired(analysis: Analysis, now = Date.now()): boolean { return !(new Date(analysis.expiresAt).getTime() - now > 60000); }
-export type DesktopMethod = 'snapshot' | 'analyze' | 'listFormats' | 'enqueue' | 'cancel' | 'continue' | 'chooseDestination' | 'openApp' | 'openFolder';
+export type DesktopMethod = 'snapshot' | 'analyze' | 'listFormats' | 'enqueue' | 'enqueueItems' | 'cancel' | 'continue' | 'chooseDestination' | 'openApp' | 'openFolder';
 export type EnqueuePayload = StartPayload & { requestId: string };
-export interface DesktopTask { id: string; requestId: string; url: string; title: string; mode: 'video' | 'mp3'; bitrateKbps?: number; state: string; createdAt: string; error?: string; progress?: Progress; completedFile?: CompletedFile }
+// Several items of one post in one request: the app queues all of them or none.
+export type BatchItem = { itemId: string; mode: 'video'; videoOptionId: string } | { itemId: string; mode: 'mp3'; bitrateKbps: MP3Bitrate };
+export interface EnqueueItemsPayload { requestId: string; analysisId: string; destinationId: string; items: BatchItem[] }
+// A task from enqueueItems carries that request's id in postId; its own requestId is numbered.
+export interface DesktopTask { id: string; requestId: string; postId?: string; position?: number; container?: string; url: string; title: string; mode: 'video' | 'mp3'; bitrateKbps?: number; state: string; createdAt: string; error?: string; progress?: Progress; completedFile?: CompletedFile }
 export interface DesktopSnapshot { version: string; readiness: 'preparing' | 'ready' | 'degraded'; capabilities: Capabilities; dependencies: Dependency[]; destination: Destination; paused: boolean; tasks: DesktopTask[]; error?: string }
-export interface DesktopPayloads { snapshot: Record<string, never>; analyze: { url: string }; listFormats: { analysisId: string; itemId: string; cursor?: string }; enqueue: EnqueuePayload; cancel: { id: string }; continue: Record<string, never>; chooseDestination: Record<string, never>; openApp: Record<string, never>; openFolder: { id: string } }
-export interface DesktopResults { snapshot: DesktopSnapshot; analyze: Analysis; listFormats: ListFormatsResult; enqueue: DesktopTask; cancel: unknown; continue: unknown; chooseDestination: Destination & { canceled?: boolean }; openApp: unknown; openFolder: unknown }
+export interface DesktopPayloads { snapshot: Record<string, never>; analyze: { url: string }; listFormats: { analysisId: string; itemId: string; cursor?: string }; enqueue: EnqueuePayload; enqueueItems: EnqueueItemsPayload; cancel: { id: string }; continue: Record<string, never>; chooseDestination: Record<string, never>; openApp: Record<string, never>; openFolder: { id: string } }
+export interface DesktopResults { snapshot: DesktopSnapshot; analyze: Analysis; listFormats: ListFormatsResult; enqueue: DesktopTask; enqueueItems: { tasks: DesktopTask[] }; cancel: unknown; continue: unknown; chooseDestination: Destination & { canceled?: boolean }; openApp: unknown; openFolder: unknown }
 export interface DesktopRequest { version: 2; id: string; method: DesktopMethod; payload: DesktopPayloads[DesktopMethod] }
 export interface DesktopResponse { version: 2; id: string; result?: unknown; error?: { code: string; message: string } }
 export class DesktopError extends Error { constructor(public readonly code: string, message: string) { super(message); this.name = 'DesktopError'; } }
 // Codes for a connection that failed, as opposed to an answer from the app.
 export const TRANSPORT_ERRORS: readonly string[] = ['TIMEOUT', 'DISCONNECTED', 'MISSING_HOST', 'APP_UNAVAILABLE', 'INVALID_MESSAGE', 'INCOMPATIBLE_PROTOCOL'];
-const methods: DesktopMethod[] = ['snapshot', 'analyze', 'listFormats', 'enqueue', 'cancel', 'continue', 'chooseDestination', 'openApp', 'openFolder'];
+const methods: DesktopMethod[] = ['snapshot', 'analyze', 'listFormats', 'enqueue', 'enqueueItems', 'cancel', 'continue', 'chooseDestination', 'openApp', 'openFolder'];
 const validId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(v);
 const object = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 function assert(ok: unknown): asserts ok { if (!ok) throw new DesktopError('INVALID_MESSAGE', 'Resposta inválida do aplicativo. Reconecte para tentar novamente.'); }
@@ -41,6 +45,15 @@ export function desktopRequest(value: unknown): DesktopRequest {
     assert(validId(payload.requestId));
     const { requestId: _, ...selection } = payload;
     decodeRequest({ protocolVersion: 1, requestId: value.id, hostSessionId: 'desktop', operation: 'start', payload: selection });
+  } else if (method === 'enqueueItems') {
+    const { requestId, analysisId, destinationId, items } = payload;
+    // The app names each task <requestId>-<n>, still within the 128 characters of an id.
+    assert(Object.keys(payload).length === 4 && validId(requestId) && requestId.length <= 120 && Array.isArray(items) && items.length >= 1 && items.length <= 100);
+    for (const item of items) {
+      assert(object(item) && !Object.hasOwn(item, 'analysisId') && !Object.hasOwn(item, 'destinationId'));
+      decodeRequest({ protocolVersion: 1, requestId: value.id, hostSessionId: 'desktop', operation: 'start', payload: { ...item, analysisId, destinationId } });
+    }
+    assert(new Set(items.map(item => item.itemId)).size === items.length);
   } else if (method === 'cancel' || method === 'openFolder') assert(Object.keys(payload).length === 1 && validId(payload.id));
   else assert(Object.keys(payload).length === 0);
   return value as unknown as DesktopRequest;
@@ -51,6 +64,8 @@ function task(value: unknown): void {
   assert(['video', 'mp3'].includes(value.mode as string) && typeof value.state === 'string' && ['queued', 'analyzing', 'ready', 'downloading', 'processing', 'muxing', 'converting', 'saving', 'completed', 'canceling', 'canceled', 'failed', 'interrupted'].includes(value.state));
   assert(typeof value.createdAt === 'string' && Number.isFinite(Date.parse(value.createdAt)));
   assert(value.error === undefined || typeof value.error === 'string');
+  // A container from a newer app is only a kind of file this panel has no icon for.
+  assert([value.postId, value.container].every(field => field === undefined || typeof field === 'string') && (value.position === undefined || typeof value.position === 'number'));
   if (value.progress !== undefined) {
     assert(object(value.progress));
     assert(value.progress.percent === undefined || typeof value.progress.percent === 'number' && Number.isFinite(value.progress.percent) && value.progress.percent >= 0 && value.progress.percent <= 100);
@@ -75,6 +90,7 @@ export function desktopResponse(value: unknown, method: DesktopMethod): DesktopR
       assert(Array.isArray(result.tasks)); result.tasks.forEach(task); destination(result.destination);
       assert(result.error === undefined || typeof result.error === 'string');
     } else if (method === 'enqueue') task(result);
+    else if (method === 'enqueueItems') { assert(object(result) && Array.isArray(result.tasks) && result.tasks.length > 0); result.tasks.forEach(task); }
     else if (method === 'chooseDestination') { destination(result); assert(object(result) && (result.canceled === undefined || typeof result.canceled === 'boolean')); }
   }
   return value as unknown as DesktopResponse;

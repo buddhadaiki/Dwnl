@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DRAFT_KEY, type DesktopTask } from '../src/desktop-client.js';
 import { mountDesktopPopup } from '../src/desktop-popup.js';
 import { environment } from './desktop-fixtures.js';
+import { gif, photo, post, sound, thumbnail, video } from './fixtures.js';
 const html = readFileSync('extension/desktop-popup.html', 'utf8');
 const cleanup: (() => void)[] = [];
 afterEach(() => { cleanup.splice(0).forEach(fn => fn()); document.body.innerHTML = ''; vi.useRealTimers(); });
@@ -69,7 +70,7 @@ describe('desktop quick panel', () => {
     const host = environment(); host.browser.tabs = { query }; await mount(host);
     const snapshots = () => host.requests.filter(request => request.method === 'snapshot').length, before = snapshots();
     element<HTMLButtonElement>('current-tab').click(); await tick(); await tick();
-    expect(element('feedback').textContent).toBe('Não foi possível ler esta aba. Cole o link do vídeo.');
+    expect(element('feedback').textContent).toBe('Não foi possível ler esta aba. Cole o link aqui.');
     expect(element('feedback').dataset.error).toBe('true');
     expect(element('status').dataset.state).toBe('ready');
     expect(element('reconnect').hidden).toBe(true);
@@ -398,12 +399,15 @@ describe('a search survives the panel closing', () => {
     expect(element('selection').hidden).toBe(true);
     expect(searches(host)).toHaveLength(1);
   });
-  // The app may have dropped the search it refused, so the panel offers to search again.
-  it('keeps only the link when the app refuses to add the video', async () => {
-    const host = environment(); host.state.enqueueError = 'APP_ERROR'; await mount(host); await analyze();
+  // Making room for what was refused happens in the app, which closes the panel.
+  it('keeps the choices the app refused, while it still has the search', async () => {
+    const host = environment(); host.state.enqueueError = 'APP_ERROR'; await mount(host); await analyze(); choose('quality', 'mp4720');
     element<HTMLButtonElement>('enqueue').click(); await tick();
     expect(element('feedback').textContent).toContain('Falha de teste');
     await reopen(host);
+    expect(element('selection').hidden).toBe(false);
+    expect(element<HTMLSelectElement>('quality').value).toBe('mp4720');
+    host.state.analyses.clear(); await reopen(host);
     expect(element<HTMLInputElement>('url').value).toBe('https://www.youtube.com/shorts/public');
     expect(element('selection').hidden).toBe(true);
   });
@@ -434,6 +438,299 @@ describe('a search survives the panel closing', () => {
     expect(element<HTMLInputElement>('url').value).toBe('https://youtu.be/kept');
     expect(element('selection').hidden).toBe(true);
   });
+});
+const boxes = () => [...element('post-grid').querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+const toggle = (index: number) => boxes()[index].click();
+const tiles = () => [...element('post-grid').children].map(tile => [tile.querySelector('.tile-name')!.textContent, tile.querySelector('.tile-detail')!.textContent]);
+const sent = (host: ReturnType<typeof environment>, method = 'enqueueItems') => host.requests.filter(request => request.method === method).map(request => request.payload);
+const sendButton = () => element<HTMLButtonElement>('enqueue');
+const carousel = () => post({ ...photo('item-1'), thumbnail }, photo('item-2', 4000, 3000, 'png'), video('item-3'), gif('item-4'), sound('item-5'));
+async function mountPost(media = carousel()) { const host = environment(); host.state.media = media; await mount(host); await analyze(); return host; }
+const savedPending = 'dwnl-pending-enqueue-v2';
+describe('a post with several items', () => {
+  it('shows every item ticked, with its preview or the icon of its kind', async () => {
+    await mountPost();
+    expect(element('post').hidden).toBe(false);
+    expect(element('post-count').textContent).toBe('5 itens neste post');
+    expect(tiles()).toEqual([['Foto 1', '1080 × 1350'], ['Foto 2', '4000 × 3000'], ['Vídeo 3', '1080p'], ['GIF 4', 'MP4'], ['Som', 'MP3']]);
+    expect(boxes().map(box => box.checked)).toEqual([true, true, true, true, true]);
+    expect([...element('post-grid').querySelectorAll('img')].map(image => image.getAttribute('src'))).toEqual([thumbnail]);
+    expect(element('post-grid').querySelectorAll('svg')).toHaveLength(4);
+    expect(element('media-title').textContent).toBe('Post público');
+    expect(element('item-options').hidden).toBe(true);
+    expect(element('post-summary').textContent).toBe('Fotos no tamanho original, vídeo em MP4 até 1080p, GIF em MP4 e som em MP3.');
+    expect(sendButton().textContent).toBe('Adicionar selecionados (5)');
+  });
+  it('sends the ticked items in one request', async () => {
+    const host = await mountPost(); toggle(1);
+    expect(sendButton().textContent).toBe('Adicionar selecionados (4)');
+    sendButton().click(); sendButton().click(); await tick();
+    expect(sent(host)).toEqual([{ requestId: expect.any(String), analysisId: 'analysis-a', destinationId: 'destination-a', items: [
+      { itemId: 'item-1', mode: 'video', videoOptionId: 'item-1-jpg' }, { itemId: 'item-3', mode: 'video', videoOptionId: 'item-3-1080' },
+      { itemId: 'item-4', mode: 'video', videoOptionId: 'item-4-mp4' }, { itemId: 'item-5', mode: 'mp3', bitrateKbps: 192 },
+    ] }]);
+    expect(sent(host, 'enqueue')).toEqual([]);
+    expect(element('feedback').textContent).toBe('4 itens adicionados à fila. O app cuida dos downloads.');
+    expect(host.storage[savedPending]).toBeNull();
+  });
+  // The second click of a double-click lands after the app has already answered.
+  it.each([['answered', ''], ['confirmed by the queue', 'enqueueItems']])('never sends a post again with the click after it was %s', async (_, defer) => {
+    const host = await mountPost(); host.state.defer = defer;
+    sendButton().click(); await tick();
+    if (defer) {
+      // The answer was lost, but the app had queued the post.
+      host.queueItems(host.requests.find(request => request.method === 'enqueueItems')!); host.state.defer = '';
+      host.refuse(host.nativeChannels.at(-1)!.worker, host.requests.find(request => request.method === 'enqueueItems')!, 'APP_ERROR'); await tick();
+    }
+    expect(element('feedback').textContent).toContain(defer ? 'confirmado' : 'adicionados');
+    sendButton().click(); await tick();
+    expect(sent(host)).toHaveLength(1);
+    expect(host.snapshot.tasks).toHaveLength(5);
+    expect(element('selection').hidden).toBe(true);
+    expect(document.activeElement).toBe(element('url'));
+  });
+  it('opens the next post at its first item', async () => {
+    const host = await mountPost(); element('post-grid').scrollTop = 280;
+    host.state.media = post(photo('item-6'), photo('item-7')); await analyze();
+    expect(element('post-grid').scrollTop).toBe(0);
+  });
+  // Under a long post the button is far below the line that answers it.
+  it('brings the answer to a send into view, and never the polls', async () => {
+    const host = await mountPost(), shown: string[] = [];
+    element('feedback').scrollIntoView = () => { shown.push(element('feedback').textContent!); };
+    host.state.enqueueError = 'APP_ERROR'; sendButton().click(); await tick();
+    expect(shown).toEqual(['Falha de teste']);
+    toggle(0); await tick();
+    expect(shown).toHaveLength(1);
+  });
+  it('offers the options of the only ticked item and sends it as a single download', async () => {
+    const host = await mountPost(); [0, 1, 3, 4].forEach(toggle);
+    expect(element('item-options').hidden).toBe(false);
+    expect(element('post-summary').hidden).toBe(true);
+    expect(element('media-title').textContent).toBe('Post público');
+    expect([...element<HTMLSelectElement>('quality').options].map(option => option.value)).toEqual(['item-3-1080', 'item-3-720']);
+    expect(sendButton().textContent).toBe('Adicionar à fila');
+    choose('mode', 'mp3'); choose('quality', '320');
+    sendButton().click(); await tick();
+    expect(sent(host, 'enqueue')).toMatchObject([{ itemId: 'item-3', mode: 'mp3', bitrateKbps: 320 }]);
+    expect(sent(host)).toEqual([]);
+  });
+  it('clears and ticks everything with one button, and sends nothing while nothing is ticked', async () => {
+    await mountPost(); const all = element<HTMLButtonElement>('post-toggle');
+    expect(all.textContent).toBe('Desmarcar todos');
+    all.click();
+    expect(boxes().some(box => box.checked)).toBe(false);
+    expect(sendButton().disabled).toBe(true);
+    expect(all.textContent).toBe('Marcar todos');
+    toggle(0); expect(all.textContent).toBe('Marcar todos');
+    all.click();
+    expect(boxes().every(box => box.checked)).toBe(true);
+    expect(sendButton().disabled).toBe(false);
+  });
+  it('never ticks an item with nothing to download', async () => {
+    const host = await mountPost(post(photo('item-1'), { ...sound('item-2'), hasAudio: false }, photo('item-3')));
+    expect(boxes().map(box => [box.checked, box.disabled])).toEqual([[true, false], [false, true], [true, false]]);
+    element<HTMLButtonElement>('post-toggle').click(); element<HTMLButtonElement>('post-toggle').click();
+    sendButton().click(); await tick();
+    expect(sent(host)).toMatchObject([{ items: [{ itemId: 'item-1' }, { itemId: 'item-3' }] }]);
+  });
+  it('says so when nothing in the post can be downloaded', async () => {
+    await mountPost(post({ ...sound('item-1'), hasAudio: false }, { ...sound('item-2'), hasAudio: false }));
+    expect(element('post-summary').textContent).toBe('Nada deste post pode ser baixado agora.');
+    expect([element<HTMLButtonElement>('post-toggle').disabled, sendButton().disabled]).toEqual([true, true]);
+  });
+  it('leaves the sound out when the app cannot make MP3, once that is known', async () => {
+    const host = environment(); host.state.media = post(photo('item-1'), photo('item-2'), sound('item-3'));
+    host.snapshot.readiness = 'preparing'; host.snapshot.capabilities = { video: false, mp3: false, networkAccess: false }; await mount(host); await analyze();
+    expect(boxes()[2].checked).toBe(true); expect(sendButton().disabled).toBe(true);
+    host.snapshot.readiness = 'degraded'; host.snapshot.capabilities = { video: true, mp3: false, networkAccess: true };
+    for (let i = 0; i < 200 && sendButton().disabled; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    expect([boxes()[2].checked, boxes()[2].disabled]).toEqual([false, true]);
+    expect(sendButton().textContent).toBe('Adicionar selecionados (2)');
+  });
+  it('offers a sound only as MP3 and gives a video its format back', async () => {
+    const host = await mountPost(); [0, 1, 2, 3].forEach(toggle);
+    const mode = element<HTMLSelectElement>('mode');
+    expect(mode.value).toBe('mp3');
+    expect(mode.querySelector<HTMLOptionElement>('option[value="video"]')!.disabled).toBe(true);
+    expect([...element<HTMLSelectElement>('quality').options].map(option => option.value)).toEqual(['128', '192', '320']);
+    toggle(2); toggle(4);
+    expect(mode.value).toBe('video');
+    expect(mode.querySelector<HTMLOptionElement>('option[value="video"]')!.disabled).toBe(false);
+    toggle(2); toggle(4); sendButton().click(); await tick();
+    expect(sent(host, 'enqueue')).toMatchObject([{ itemId: 'item-5', mode: 'mp3', bitrateKbps: 192 }]);
+  });
+  it('puts titles in as text', async () => {
+    const title = '<img src=x onerror=alert(1)>';
+    await mountPost(post({ ...photo('item-1'), title }, { ...photo('item-2'), title }));
+    expect(element('selection').querySelector('img')).toBeNull();
+    expect(element('media-title').textContent).toBe(title);
+    expect((element('post-grid').children[0] as HTMLElement).title).toBe(title);
+  });
+  it('shows no preview that is not a JPEG the app made', async () => {
+    const host = await mountPost(post({ ...photo('item-1'), thumbnail: 'https://cdn.example/track.jpg' }, photo('item-2')));
+    expect(element('selection').hidden).toBe(true);
+    expect(document.body.querySelector('img')).toBeNull();
+    expect(host.requests.some(request => request.method === 'analyze')).toBe(true);
+  });
+  it('says when part of the post was left out', async () => {
+    const host = await mountPost(); expect(element('post-omitted').hidden).toBe(true);
+    host.state.media = { ...carousel(), omittedMetadata: true }; await analyze();
+    expect(element('post-omitted').hidden).toBe(false);
+    expect(element('post-omitted').textContent).toBe('Parte deste post não pôde ser lida e ficou de fora.');
+  });
+});
+describe('a single photo or GIF', () => {
+  it('shows the photo with its size and no MP3', async () => {
+    const host = await mountPost(post({ ...photo('item-1', 4000, 3000), title: 'Foto de alguém', thumbnail }));
+    expect(element('post').hidden).toBe(true);
+    expect(element('media-preview').querySelector('img')!.getAttribute('src')).toBe(thumbnail);
+    expect(element('mode-field').hidden).toBe(true);
+    expect(element('quality-label').textContent).toBe('Tamanho');
+    expect([...element<HTMLSelectElement>('quality').options].map(option => option.textContent)).toEqual(['4000 × 3000 · JPG']);
+    expect(element('media-note').textContent).toBe('');
+    sendButton().click(); await tick();
+    expect(sent(host, 'enqueue')).toMatchObject([{ itemId: 'item-1', mode: 'video', videoOptionId: 'item-1-jpg' }]);
+  });
+  it('goes back to the video fields after a photo', async () => {
+    const host = await mountPost(post(photo('item-1')));
+    expect(element('media-preview').querySelector('svg')).not.toBeNull();
+    host.state.media = post(video('item-1')); await analyze();
+    expect(element('media-preview').hidden).toBe(true);
+    expect(element('mode-field').hidden).toBe(false);
+    expect(element('quality-label').textContent).toBe('Qualidade');
+  });
+  it('saves a GIF as MP4 unless the .gif file is chosen', async () => {
+    const host = await mountPost(post(gif('item-1')));
+    expect([...element<HTMLSelectElement>('quality').options].map(option => option.textContent)).toEqual(['Vídeo MP4', 'GIF (arquivo .gif)']);
+    expect(element<HTMLSelectElement>('quality').value).toBe('item-1-mp4');
+    expect(sendButton().disabled).toBe(false);
+    expect(element('mode-field').hidden).toBe(true);
+    expect(element('media-note').textContent).toBe('');
+    choose('quality', 'item-1-gif'); sendButton().click(); await tick();
+    expect(sent(host, 'enqueue')).toMatchObject([{ mode: 'video', videoOptionId: 'item-1-gif' }]);
+  });
+});
+describe('a post survives the panel closing', () => {
+  it('keeps the ticked items and their previews', async () => {
+    const host = await mountPost(); toggle(1); toggle(4); await reopen(host);
+    expect(boxes().map(box => box.checked)).toEqual([true, false, true, true, false]);
+    expect(element('post-grid').querySelector('img')!.getAttribute('src')).toBe(thumbnail);
+    expect(sendButton().textContent).toBe('Adicionar selecionados (3)');
+    expect(searches(host)).toHaveLength(1);
+  });
+  it('keeps the options of the only ticked item', async () => {
+    const host = await mountPost(); [0, 1, 3, 4].forEach(toggle); choose('quality', 'item-3-720'); await reopen(host);
+    expect(boxes().map(box => box.checked)).toEqual([false, false, true, false, false]);
+    expect(element<HTMLSelectElement>('quality').value).toBe('item-3-720');
+  });
+  it('keeps the bitrate of a sound without making MP3 the format of the next item', async () => {
+    const host = await mountPost(); [0, 1, 2, 3].forEach(toggle); choose('quality', '320'); await reopen(host);
+    expect([element<HTMLSelectElement>('mode').value, element<HTMLSelectElement>('quality').value]).toEqual(['mp3', '320']);
+    toggle(2); toggle(4);
+    expect(element<HTMLSelectElement>('mode').value).toBe('video');
+  });
+  it('keeps everything unticked', async () => {
+    const host = await mountPost(); element<HTMLButtonElement>('post-toggle').click(); await reopen(host);
+    expect(boxes().some(box => box.checked)).toBe(false);
+    expect(sendButton().disabled).toBe(true);
+  });
+  it.each([['the item an older panel had chosen', { itemId: 'item-3', mode: 'mp3', quality: '320' }, [false, false, true, false, false]], ['everything when nothing was chosen', {}, [true, true, true, true, true]], ['only items the post has', { ticked: ['item-2', 'gone', 'item-3'] }, [false, true, true, false, false]], ['everything when the ticks are malformed', { ticked: [7] }, [true, true, true, true, true]]])('restores %s', async (_, kept, expected) => {
+    const host = environment(), media = carousel(); host.state.analyses.add(media.analysisId);
+    host.session[DRAFT_KEY] = { url: 'https://www.instagram.com/p/public/', analysis: media, ...kept }; await mount(host);
+    expect(boxes().map(box => box.checked)).toEqual(expected);
+    if ('itemId' in kept) expect([element<HTMLSelectElement>('mode').value, element<HTMLSelectElement>('quality').value]).toEqual(['mp3', '320']);
+  });
+  it('keeps only the link when a kept preview is not a JPEG of the app', async () => {
+    const host = environment(), media = carousel(); host.state.analyses.add(media.analysisId); media.items[0].thumbnail = 'data:image/svg+xml;base64,PHN2Zz4=';
+    host.session[DRAFT_KEY] = { url: 'https://www.instagram.com/p/public/', analysis: media }; await mount(host);
+    expect(element<HTMLInputElement>('url').value).toBe('https://www.instagram.com/p/public/');
+    expect(element('selection').hidden).toBe(true);
+  });
+  it('sends an unanswered post again under the same requestId, and only once', async () => {
+    const host = environment(); host.state.media = carousel(); host.state.enqueueError = 'APP_UNAVAILABLE'; await mount(host); await analyze();
+    sendButton().click(); await tick();
+    const [original] = sent(host);
+    expect(host.storage[savedPending]).toEqual(original);
+    host.state.enqueueError = ''; await reopen(host);
+    expect(element('selection').hidden).toBe(true);
+    element<HTMLButtonElement>('retry-enqueue').click(); await tick();
+    expect(sent(host)).toEqual([original, original]);
+    expect(host.snapshot.tasks).toHaveLength(5);
+    expect(element('retry-enqueue').hidden).toBe(true);
+    expect(host.storage[savedPending]).toBeNull();
+  });
+  // The person may have removed some of its rows in the app since.
+  it('counts the items sent, not the tasks the app still lists', async () => {
+    const host = environment(), payload = { requestId: 'intent', analysisId: 'analysis-a', destinationId: 'destination-a', items: ['item-1', 'item-2'].map(itemId => ({ itemId, mode: 'mp3', bitrateKbps: 192 })) };
+    host.storage[savedPending] = payload; host.state.defer = 'enqueueItems'; await mount(host);
+    element<HTMLButtonElement>('retry-enqueue').click(); await tick();
+    host.reply(host.nativeChannels.at(-1)!.worker, host.requests.find(request => request.method === 'enqueueItems')!, { tasks: [completed(1, { postId: 'intent' })] }); await tick();
+    expect(element('feedback').textContent).toBe('2 itens adicionados à fila. O app cuida dos downloads.');
+    expect(host.storage[savedPending]).toBeNull();
+  });
+  it('confirms a post the app queued before the panel heard back', async () => {
+    const host = environment(); host.state.media = carousel(); host.state.defer = 'enqueueItems'; await mount(host); await analyze();
+    sendButton().click(); await tick();
+    host.queueItems(host.requests.find(request => request.method === 'enqueueItems')!); host.state.defer = '';
+    await reopen(host);
+    expect(element('feedback').textContent).toBe('Envio anterior confirmado na fila do app.');
+    expect(host.storage[savedPending]).toBeNull();
+    expect(element('selection').hidden).toBe(true);
+    expect(sent(host)).toHaveLength(1);
+  });
+  // A single send is matched by its own requestId only: a post's id never confirms it.
+  it('does not take a post for a pending single send', async () => {
+    const host = environment(); host.storage[savedPending] = { requestId: 'intent', analysisId: 'a', itemId: 'i', mode: 'mp3', bitrateKbps: 192, destinationId: 'destination-a' };
+    host.snapshot.tasks.push({ ...completed(1), postId: 'intent', requestId: 'intent-1' }); await mount(host);
+    expect(element('retry-enqueue').hidden).toBe(false);
+  });
+  it('keeps the post on screen when the app has no room for it', async () => {
+    const host = await mountPost(); host.state.enqueueError = 'APP_ERROR'; sendButton().click(); await tick();
+    expect(element('feedback').textContent).toBe('Falha de teste');
+    expect(host.storage[savedPending]).toBeNull();
+    host.state.enqueueError = ''; toggle(0); sendButton().click(); await tick();
+    const [first, second] = sent(host) as { requestId: string; items: unknown[] }[];
+    expect(second.requestId).not.toBe(first.requestId);
+    expect(second.items).toHaveLength(4);
+  });
+  it('asks to check the app when the saved send is unreadable', async () => {
+    const host = environment(); host.storage[savedPending] = { requestId: 'intent', analysisId: 'a', destinationId: 'd', items: [] }; await mount(host);
+    expect(element('feedback').textContent).toContain('Não foi possível recuperar o envio pendente.');
+    expect(host.requests).toHaveLength(0);
+  });
+});
+describe('photos in the queue and in Concluídos', () => {
+  const done = (n: number, overrides: Partial<DesktopTask> = {}) => completed(n, { postId: 'post-a', requestId: 'post-a-' + n, title: 'Viagem #' + n, container: 'jpg', ...overrides });
+  const icons = () => [...element('recent').querySelectorAll<HTMLElement>('li')].map(row => row.dataset.kind);
+  it('shows a finished post as one row that opens its last file', async () => {
+    const host = environment();
+    host.snapshot.tasks.push(completed(20), completed(21, { mode: 'mp3' }), ...[1, 2, 3, 4].map(n => done(n)), done(5, { state: 'failed' }), done(6, { mode: 'mp3', container: undefined }));
+    await mount(host);
+    expect(recentTitles()).toEqual(['Viagem (5 itens)', 'Concluído 21', 'Concluído 20']);
+    expect(icons()).toEqual(['photo', 'audio', 'video']);
+    folderButtons()[0].click(); await tick();
+    expect(host.requests.filter(request => request.method === 'openFolder').map(request => request.payload)).toEqual([{ id: 'done-6' }]);
+  });
+  it('names the only finished item of a post by its own title', async () => {
+    const host = environment(); host.snapshot.tasks.push(done(1), done(2, { state: 'queued' }), completed(3, { container: 'gif' })); await mount(host);
+    expect(recentTitles()).toEqual(['Concluído 3', 'Viagem #1']);
+    expect(icons()).toEqual(['gif', 'photo']);
+  });
+  it('shows what kind of file is downloading', async () => {
+    const host = environment(); host.snapshot.tasks.push(done(1, { state: 'downloading' })); await mount(host);
+    expect(element('queue').textContent).toBe('Viagem #1 · em andamento');
+    expect([element('queue-icon').hidden, element('queue-icon').dataset.kind]).toEqual([false, 'photo']);
+    host.snapshot.tasks[0].state = 'canceled';
+    for (let i = 0; i < 200 && !element('queue-icon').hidden; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    expect(element('queue-icon').hidden).toBe(true);
+  });
+});
+it('lets the panel show the previews the app sends', () => {
+  const manifest = JSON.parse(readFileSync('extension/manifest.desktop.json', 'utf8'));
+  const images = /(?:^|;)\s*(?:img-src|default-src)\s([^;]*)/.exec(manifest.content_security_policy.extension_pages);
+  expect(images === null || images[1].includes('data:')).toBe(true);
+  expect(manifest.version).toBe('0.5.0');
 });
 // The installer replaces the extension's files while Chrome keeps the old copy
 // running: a new panel would talk to the old worker, which knows neither

@@ -88,6 +88,33 @@ describe('desktop transport boundaries', () => {
     expect(() => desktopRequest({ version: 2, id: 'id', method: 'enqueue', payload: { requestId: 'one', analysisId: 'a', itemId: 'i', mode: 'mp3', bitrateKbps: 256, destinationId: 'd' } })).toThrow();
     expect(() => desktopResponse({ version: 2, id: 'id', result: 'x'.repeat(524288) }, 'openApp')).toThrow();
   });
+  describe('a post sent as one request', () => {
+    const batch = { requestId: 'intent', analysisId: 'a', destinationId: 'd', items: [{ itemId: 'item-1', mode: 'video', videoOptionId: 'o' }, { itemId: 'item-2', mode: 'mp3', bitrateKbps: 192 }] };
+    const many = (count: number) => Array.from({ length: count }, (_, n) => ({ itemId: 'item-' + n, mode: 'mp3', bitrateKbps: 192 }));
+    const task = { id: 'job', requestId: 'intent-1', url: '', title: 'Foto', mode: 'video', state: 'queued', createdAt: new Date().toISOString() };
+    it('accepts 1 to 100 valid selections and a requestId with room for the item number', () => {
+      for (const payload of [batch, { ...batch, items: many(1) }, { ...batch, items: many(100) }, { ...batch, requestId: 'r'.repeat(120) }])
+        expect(desktopRequest({ version: 2, id: 'id', method: 'enqueueItems', payload })).toMatchObject({ payload });
+    });
+    it.each([
+      ['no items', { ...batch, items: [] }], ['too many items', { ...batch, items: many(101) }], ['items that are not a list', { ...batch, items: { 0: batch.items[0] } }],
+      ['a repeated item', { ...batch, items: [batch.items[0], batch.items[0]] }], ['a long requestId', { ...batch, requestId: 'r'.repeat(121) }],
+      ['an unknown key', { ...batch, title: 'x' }], ['a missing destination', { requestId: 'intent', analysisId: 'a', items: batch.items }],
+      ['an unknown item key', { ...batch, items: [{ ...batch.items[0], title: 'x' }] }], ['an item with its own destination', { ...batch, items: [{ ...batch.items[0], destinationId: 'd' }] }],
+      ['an item of another analysis', { ...batch, items: [{ ...batch.items[0], analysisId: 'b' }] }], ['a bitrate the app does not offer', { ...batch, items: [{ itemId: 'item-1', mode: 'mp3', bitrateKbps: 256 }] }],
+      ['a video without its option', { ...batch, items: [{ itemId: 'item-1', mode: 'video' }] }], ['an empty item', { ...batch, items: [null] }],
+    ])('refuses %s', (_, payload) => { expect(() => desktopRequest({ version: 2, id: 'id', method: 'enqueueItems', payload })).toThrow(); });
+    it('reads the tasks the app answers with', () => {
+      const answer = (result: unknown) => desktopResponse({ version: 2, id: 'id', result }, 'enqueueItems');
+      expect(answer({ tasks: [{ ...task, postId: 'intent', position: 1, container: 'jpg' }, task] }).result).toMatchObject({ tasks: [{ postId: 'intent' }, {}] });
+      for (const result of [{}, { tasks: [] }, { tasks: {} }, [task], { tasks: [{ ...task, id: '../job' }] }]) expect(() => answer(result)).toThrow();
+    });
+    it('keeps reading a queue with a container this version does not know', () => {
+      const queue = (extra: object) => desktopResponse({ version: 2, id: 'id', result: { ...readySnapshot, tasks: [{ ...task, ...extra }] } }, 'snapshot');
+      expect(() => queue({ postId: 'intent', position: 3, container: 'webp' })).not.toThrow();
+      for (const extra of [{ postId: 7 }, { position: '3' }, { container: {} }]) expect(() => queue(extra)).toThrow();
+    });
+  });
   it('chooses vertical 1080x1920 as 1080p and never silently defaults to 4K', () => {
     const vertical = { ...choices[0], width: 1080, height: 1920, optionId: 'short-1080' };
     const high = { ...choices[0], width: 2160, height: 3840, optionId: 'short-4k' };

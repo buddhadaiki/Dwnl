@@ -6,6 +6,7 @@ import "encoding/json"
 
 const ProtocolVersion = 1
 const MaxMessageBytes = 524288
+const MaxThumbnailLength = 16384
 const MaxSafeInteger uint64 = 9007199254740991
 const HostName = "com.dwnl.host"
 
@@ -62,6 +63,7 @@ const (
 	DependencyUnavailable ErrorCode = "DEPENDENCY_UNAVAILABLE"
 	MP3Unavailable        ErrorCode = "MP3_UNAVAILABLE"
 	NoAudio               ErrorCode = "NO_AUDIO"
+	NoMedia               ErrorCode = "NO_MEDIA"
 	AccessRestricted      ErrorCode = "ACCESS_RESTRICTED"
 	NetworkError          ErrorCode = "NETWORK_ERROR"
 	NetworkPolicyBlocked  ErrorCode = "NETWORK_POLICY_BLOCKED"
@@ -123,6 +125,8 @@ type MediaItem struct {
 	VideoChoices    []VideoChoice `json:"videoChoices"`
 	FormatsCursor   string        `json:"formatsCursor,omitempty"`
 	OmittedMetadata bool          `json:"omittedMetadata"`
+	// A small JPEG data URI. Only posts with several items and single photos have it.
+	Thumbnail string `json:"thumbnail,omitempty"`
 }
 type Analysis struct {
 	AnalysisID      string      `json:"analysisId"`

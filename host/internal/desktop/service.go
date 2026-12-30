@@ -21,8 +21,12 @@ import (
 	hostwin "dwnl/host/internal/windows"
 )
 
-const Version = "0.4.1"
+const Version = "0.5.0"
 const maxTasks = 200
+const maxPostItems = 100
+
+// Leaves room for "-<n>" within the 128 characters of a request ID.
+const maxPostIDLength = 120
 const folderWarning = "A pasta salva não pôde ser validada; usando a pasta padrão."
 
 type MediaEngine interface {
@@ -47,11 +51,17 @@ type Config struct {
 }
 
 type Task struct {
-	ID            string                   `json:"id"`
-	RequestID     string                   `json:"requestId"`
-	URL           string                   `json:"url"`
-	Title         string                   `json:"title"`
-	Mode          contracts.DownloadMode   `json:"mode"`
+	ID        string `json:"id"`
+	RequestID string `json:"requestId"`
+	// PostID is shared by the items one enqueueItems request added.
+	PostID string `json:"postId,omitempty"`
+	URL    string `json:"url"`
+	Title  string `json:"title"`
+	// Position counts from 1 and is absent when the post has a single item.
+	Position int                    `json:"position,omitempty"`
+	Mode     contracts.DownloadMode `json:"mode"`
+	// Container is set only for photos and GIFs; anything else reads as before.
+	Container     string                   `json:"container,omitempty"`
 	BitrateKbps   int                      `json:"bitrateKbps,omitempty"`
 	State         string                   `json:"state"`
 	CreatedAt     string                   `json:"createdAt"`
@@ -77,6 +87,20 @@ type Snapshot struct {
 type enqueuePayload struct {
 	RequestID string `json:"requestId"`
 	contracts.StartPayload
+}
+
+type enqueueItem struct {
+	ItemID        string                 `json:"itemId"`
+	Mode          contracts.DownloadMode `json:"mode"`
+	VideoOptionID string                 `json:"videoOptionId,omitempty"`
+	BitrateKbps   int                    `json:"bitrateKbps,omitempty"`
+}
+
+type enqueueItemsPayload struct {
+	RequestID     string        `json:"requestId"`
+	AnalysisID    string        `json:"analysisId"`
+	DestinationID string        `json:"destinationId"`
+	Items         []enqueueItem `json:"items"`
 }
 
 type queuedRecord struct {
@@ -122,6 +146,10 @@ type Service struct {
 	paused, blocked    bool
 	activeID           string
 	activeCancel       context.CancelFunc
+	// The last search the worker repeated for a post, only read and written by
+	// the worker, so the other items of that post do not repeat it again.
+	refreshed     contracts.Analysis
+	refreshedPost string
 }
 
 func New(config Config) (*Service, error) {
@@ -288,6 +316,12 @@ func (s *Service) Dispatch(ctx context.Context, method string, payload json.RawM
 			return nil, err
 		}
 		return s.enqueue(p)
+	case "enqueueItems":
+		var p enqueueItemsPayload
+		if err := decode(payload, &p); err != nil {
+			return nil, err
+		}
+		return s.enqueueItems(p)
 	case "cancel":
 		var p struct {
 			ID string `json:"id"`
@@ -369,6 +403,7 @@ var protocolMessages = map[contracts.ErrorCode]string{
 	contracts.DependencyUnavailable: "Um componente de mídia não está disponível. Confira a instalação do Dwnl.",
 	contracts.MP3Unavailable:        "A conversão para MP3 não está disponível nesta instalação.",
 	contracts.NoAudio:               "Este conteúdo não tem áudio disponível.",
+	contracts.NoMedia:               "Este post não tem vídeo nem foto, ou não existe mais.",
 	contracts.AccessRestricted:      "A plataforma bloqueou o acesso a este conteúdo.",
 	contracts.NetworkError:          "A conexão com a plataforma falhou. Tente novamente.",
 	contracts.NetworkPolicyBlocked:  "O acesso à rede foi bloqueado pela proteção do Dwnl.",
