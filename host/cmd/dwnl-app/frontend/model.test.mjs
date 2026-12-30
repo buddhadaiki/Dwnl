@@ -999,6 +999,10 @@ test('trying again a post that changed ticks nothing and says why', async () => 
     // The author removed the item, or one before it: every place moved.
     last:[[task(1,'completed'),task(2,'completed'),task(3,'completed'),task(4,'completed'),task(5,'failed')],'t5',four,{},'Este post mudou desde a primeira busca. Confira o que falta antes de baixar.'],
     middle:[[task(1,'completed'),task(2,'failed'),task(3,'completed'),task(4,'completed'),task(5,'completed')],'t2',four,{},'Este post mudou desde a primeira busca. Confira o que falta antes de baixar.'],
+    // Its last items were never asked for, so only their count tells.
+    unasked:[[task(1,'completed',{postItems:5}),task(2,'failed',{postItems:5})],'t2',four,{},'Este post mudou desde a primeira busca. Confira o que falta antes de baixar.'],
+    // An item the first search could not read came back, and moved the rest.
+    returned:[[task(1,'completed',{postItems:4}),task(2,'completed',{postItems:4}),task(3,'failed',{postItems:4})],'t3',[...four,photoItem(5)],{},'Este post mudou desde a primeira busca. Confira o que falta antes de baixar.'],
     // Still there, but there is nothing to save from it now.
     sound:[[task(1,'completed'),task(2,'failed',{mode:'mp3',container:undefined,bitrateKbps:192})],'t2',[photoItem(1),soundItem(2)],{mp3:false},'O item que faltava não pode ser baixado agora.'],
   };
@@ -1011,6 +1015,12 @@ test('trying again a post that changed ticks nothing and says why', async () => 
       assert.equal($('analysis-error').hidden,false,name);
     });
   }
+  // The same post, of which only some items were asked for, is not a changed one.
+  await withWindow('unchanged',{tasks:[task(1,'completed',{postItems:4}),task(2,'failed',{postItems:4})]},() => post(...four), async ({$,settle,tiles,window}) => {
+    window.document.querySelector('.task[data-id="t2"] [data-action="retry"]').click(); await settle();
+    assert.deepEqual(tiles().map(input => input.checked),[false,true,false,false]);
+    assert.equal($('analysis-error').hidden,true);
+  });
   // One item left opens at its own options, under the same warning.
   await withWindow('changed-single',{tasks:[task(1,'completed'),task(2,'failed')]},() => post(photoItem(1)), async ({$,settle,window}) => {
     window.document.querySelector('.task[data-id="t2"] [data-action="retry"]').click(); await settle();

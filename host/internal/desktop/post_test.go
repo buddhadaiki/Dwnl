@@ -83,7 +83,7 @@ func TestEnqueueItemsQueuesTheTickedItemsInOrder(t *testing.T) {
 		{RequestID: "post-4", Title: "Post #4", Mode: contracts.ModeMP3, Position: 4, BitrateKbps: 192},
 	} {
 		want.ID, want.CreatedAt = tasks[i].ID, tasks[i].CreatedAt
-		want.PostID, want.URL, want.State = "post", "https://www.instagram.com/p/owned/", "queued"
+		want.PostID, want.PostItems, want.URL, want.State = "post", 4, "https://www.instagram.com/p/owned/", "queued"
 		if !reflect.DeepEqual(tasks[i], want) {
 			t.Fatalf("task %d: %+v", i, tasks[i])
 		}
@@ -527,7 +527,7 @@ func TestInvalidPostFieldsMakeTheQueueCorrupt(t *testing.T) {
 			t.Fatalf("%s refused: %v", value, err)
 		}
 	}
-	for _, value := range []string{`"postId":"../post"`, `"postId":"` + strings.Repeat("p", 121) + `"`, `"postId":7`, `"position":-1`, `"position":101`, `"position":1.5`, `"container":"mp4"`, `"container":"webp"`, `"container":"JPG"`} {
+	for _, value := range []string{`"postId":"../post"`, `"postId":"` + strings.Repeat("p", 121) + `"`, `"postId":7`, `"position":-1`, `"position":101`, `"position":1.5`, `"postItems":-1`, `"container":"mp4"`, `"container":"webp"`, `"container":"JPG"`} {
 		if err := load(video, value); !errors.Is(err, ErrCorruptQueue) {
 			t.Fatalf("%s loaded: %v", value, err)
 		}

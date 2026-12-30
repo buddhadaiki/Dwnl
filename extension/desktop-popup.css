@@ -132,9 +132,9 @@ html:has(#selection:not([hidden])){scroll-padding-bottom:72px}
 .recent-row+.recent-row{border-top:1px solid var(--divider)}
 .recent-row .icon{width:16px;height:16px;color:var(--text-3)}
 /* A long title is cut before the count of its post. */
-.recent-title{display:flex;font-size:13px;line-height:18px;white-space:pre}
+.recent-title{display:flex;font-size:13px;line-height:18px;white-space:nowrap}
 .recent-title>:first-child{overflow:hidden;text-overflow:ellipsis}
-.recent-count{flex:none;color:var(--text-2)}
+.recent-count{flex:none;color:var(--text-2);white-space:pre}
 .recent-row .link-button{font-size:12px;margin-right:-4px}
 .recent .notice{margin-top:8px}
 footer{margin-top:12px}

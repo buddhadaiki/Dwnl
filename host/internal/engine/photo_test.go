@@ -186,6 +186,15 @@ func TestVerifyPhotoStopsWhenCanceled(t *testing.T) {
 	}
 }
 
+// A small file can ask for minutes of decoding, and the queue waits for it.
+func TestVerifyPhotoGivesUpOnASlowFile(t *testing.T) {
+	path, limit := writePhoto(t, testJPEG(t, 24, 16)), maxPhotoTime
+	defer func() { maxPhotoTime = limit }()
+	maxPhotoTime = 0
+	_, _, _, err := verifyPhoto(context.Background(), path)
+	code(t, err, contracts.InvalidOutput)
+}
+
 // postRunner plays the adapter: metadata and previews on analysis, and the
 // bytes of one item on download. Media tools go to next.
 type postRunner struct {

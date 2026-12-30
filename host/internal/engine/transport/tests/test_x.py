@@ -196,7 +196,7 @@ class PostTests(unittest.TestCase):
         self.assertEqual(result['omitted'], 1)
 
     def test_titles_drop_link_tails_and_read_entities(self):
-        for text, expected in (('https://t.co/a https://t.co/b', 'Fixture'), ('Tom &amp; Jerry &gt; all https://t.co/b', 'Fixture - Tom & Jerry > all')):
+        for text, expected in (('https://t.co/a https://t.co/b', 'Foto de Fixture'), ('Part one - https://t.co/b', 'Fixture - Part one'), ('Tom &amp; Jerry &gt; all https://t.co/b', 'Fixture - Tom & Jerry > all')):
             with self.subTest(text=text):
                 _, result = self.read(tweet(media('photo', 1), text=text))
                 self.assertEqual(result['entries'][0]['title'], expected)
@@ -219,11 +219,13 @@ class PostTests(unittest.TestCase):
             with self.subTest(result=result), adapter(site(result)) as (extract, _), self.assertRaisesRegex(Exception, 'DWNL_ACCESS_RESTRICTED'):
                 extract(POST)
 
-    def test_title_of_a_post_without_text_is_the_author(self):
+    def test_post_without_text_is_named_after_its_author(self):
         _, result = self.read(tweet(media('photo', 1), text='https://t.co/abcdef'))
-        self.assertEqual(result['entries'][0]['title'], 'Fixture')
+        self.assertEqual(result['entries'][0]['title'], 'Foto de Fixture')
         _, result = self.read(tweet(media('photo', 1), media('photo', 2), text='https://t.co/abcdef'))
-        self.assertEqual([entry['title'] for entry in result['entries']], ['Fixture #1', 'Fixture #2'])
+        self.assertEqual([entry['title'] for entry in result['entries']], ['Foto de Fixture #1', 'Foto de Fixture #2'])
+        _, result = self.read(tweet(media('photo', 1), media('animated_gif', 2), text='https://t.co/abcdef'))
+        self.assertEqual([entry['title'] for entry in result['entries']], ['Foto de Fixture', 'Vídeo de Fixture'])
 
 
 if __name__ == '__main__':

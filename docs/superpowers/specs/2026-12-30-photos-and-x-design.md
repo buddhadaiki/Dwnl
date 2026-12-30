@@ -46,7 +46,7 @@ Uma foto é **mais uma escolha em `videoChoices`**, com `container` `jpg` ou `pn
 - Títulos repetidos no mesmo post ganham ` #N`, com a posição do item na lista que a pessoa vê (a mesma de "Foto N"). Sem legenda, o nome é `Foto de <usuário>` ou `Vídeo de <usuário>`.
 
 ### Foto
-- O arquivo é salvo byte a byte como veio, sem recompressão. Antes disso o app decodifica a imagem inteira: arquivo cortado ou que não é JPEG nem PNG não é salvo. A extensão segue o conteúdo real.
+- O arquivo é salvo byte a byte como veio, sem recompressão. Antes disso o app decodifica a imagem inteira, em até 1 minuto: arquivo cortado ou que não é JPEG nem PNG não é salvo. A extensão segue o conteúdo real.
 - WebP e HEIC ficam de fora por enquanto.
 
 ### Vídeo
@@ -63,7 +63,7 @@ Uma foto é **mais uma escolha em `videoChoices`**, com `container` `jpg` ou `pn
 ### Fila
 - Depois de reabrir o app, os itens de um post que ainda esperam usam uma busca só, em vez de repetir a busca a cada item.
 - Os itens de um envio compartilham `postId`. Se um deles falha porque o site recusou, os que ainda esperam falham juntos, com uma mensagem que diz isso.
-- Uma ação cancela os itens do post que ainda esperam. "Tentar de novo" busca o link e marca os itens daquele post que não foram baixados.
+- Uma ação cancela os itens do post que ainda esperam. "Tentar de novo" busca o link e marca os itens daquele post que não foram baixados. Se o post tiver agora outro número de itens, nada vem marcado e a tela avisa.
 - Um aviso por post quando o último item termina, não um por arquivo.
 
 ### Miniaturas
@@ -77,7 +77,7 @@ Uma foto é **mais uma escolha em `videoChoices`**, com `container` `jpg` ou `pn
 - `MediaItem.thumbnail` (opcional): `data:image/jpeg;base64,…`, até 16.384 caracteres.
 - Código de erro novo: `NO_MEDIA`.
 - Método novo `enqueueItems`: `{requestId, analysisId, destinationId, items: [{itemId, mode: "video", videoOptionId} | {itemId, mode: "mp3", bitrateKbps}]}`, de 1 a 100 itens sem repetir `itemId`, `requestId` de até 120 caracteres. Resposta: `{tasks: [...]}`.
-- `Task` ganha `postId`, `position` (a partir de 1) e `container`, todos opcionais.
+- `Task` ganha `postId`, `position` (a partir de 1), `postItems` (quantos itens a busca achou) e `container`, todos opcionais.
 
 ## Compatibilidade
 
