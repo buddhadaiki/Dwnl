@@ -143,10 +143,12 @@ it('looks like Dwnl: Portuguese, light or dark as Windows, and the Dwnl images',
  const script=readFileSync(join(project,'installer/bootstrap.iss'),'utf8');
  expect(script).toMatch(/^WizardStyle=modern dynamic windows11\r?$/m);
  expect(script).toMatch(/^Name: "ptbr"; MessagesFile: "compiler:Languages\\BrazilianPortuguese\.isl"\r?$/m);
+ // Explorer keeps the old taskbar icon in memory until it is told to refresh.
+ expect(script).toMatch(/^ChangesAssociations=yes\r?$/m);
  const images: Record<string, number> = {};
- for (const [, directive, pattern] of script.matchAll(/^(SetupIconFile|WizardSmallImageFile|WizardImageFile|WizardImageFileDynamicDark)=assets\\(\S+)\r?$/gm)) {
+ for (const [, directive, pattern] of script.matchAll(/^(SetupIconFile|WizardSmallImageFile|WizardSmallImageFileDynamicDark|WizardImageFile|WizardImageFileDynamicDark)=assets\\(\S+)\r?$/gm)) {
   const matcher = new RegExp('^' + pattern.replaceAll('.', '\\.').replaceAll('*', '.*') + '$');
   images[directive] = readdirSync(join(project, 'installer/assets')).filter(name => matcher.test(name)).length;
  }
- expect(images).toEqual({ SetupIconFile: 1, WizardSmallImageFile: 7, WizardImageFile: 7, WizardImageFileDynamicDark: 7 });
+ expect(images).toEqual({ SetupIconFile: 1, WizardSmallImageFile: 7, WizardSmallImageFileDynamicDark: 7, WizardImageFile: 7, WizardImageFileDynamicDark: 7 });
 });

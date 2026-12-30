@@ -1,6 +1,6 @@
 # Dwnl
 
-<img src="docs/branding/dwnl-logo.png" width="96" height="96" alt="Logo Dwnl: seta azul de download sobre uma bandeja">
+<img src="docs/branding/dwnl-logo.png" width="96" height="96" alt="Logo Dwnl: mão vermelha fazendo o sinal do rock e apontando para baixo">
 
 Baixe vídeos e músicas do YouTube, Instagram, TikTok e X no Windows. Cole o link, escolha a qualidade em MP4 ou o MP3 e pronto. Uma extensão opcional do Chrome permite baixar direto da aba aberta.
 

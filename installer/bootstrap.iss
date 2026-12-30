@@ -25,13 +25,18 @@ SolidCompression=yes
 CloseApplications=no
 RestartApplications=no
 ChangesEnvironment=no
+; Dwnl owns no file type. This makes Explorer drop the taskbar icon it keeps in
+; memory, so an update with a new logo does not go on showing the old one.
+ChangesAssociations=yes
 Uninstallable=yes
 SetupLogging=yes
 ; Follows the Windows light or dark setting, as the app does. The images come
-; from docs/branding/dwnl-logo.png through tools/installer-art.py.
+; from docs/branding/dwnl-logo.png through tools/logo-art.py.
 WizardStyle=modern dynamic windows11
 SetupIconFile=assets\dwnl.ico
 WizardSmallImageFile=assets\dwnl-small-*.png
+; Without its own dark entry, Inno shows its stock box on the dark theme.
+WizardSmallImageFileDynamicDark=assets\dwnl-small-*.png
 WizardImageFile=assets\dwnl-side-light-*.png
 WizardImageFileDynamicDark=assets\dwnl-side-dark-*.png
 #ifdef DesktopApp
