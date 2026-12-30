@@ -424,15 +424,18 @@ function updateSelection() {
 // What the search found: a post with several items opens as tiles, all ticked
 // unless a retry only owes some; anything else opens at its own options. A post
 // with another number of items gained or lost some, so the places a retry knows
-// may now be other items: the person picks. Older tasks do not have the number,
-// only the last place that was asked for.
+// may now be other items: the person picks. The same goes for a task without a
+// place, when the post has several. Older tasks do not have the number, only the
+// last place that was asked for.
 function openSelection() {
   const items = state.analysis.items, post = items.length > 1;
-  const asked = state.retry?.positions, {count, last} = state.retry ?? {}, changed = asked && (count ? items.length !== count : items.length < last);
+  const {positions, count, last} = state.retry ?? {}, asked = positions ?? (state.retry && post ? new Set() : null);
+  const changed = asked && (count ? items.length !== count : !positions || items.length < last);
+  if (state.retry) state.retry.changed = changed;
   const owed = items.filter((item, index) => asked?.has(index + 1) && !changed && usable(item));
   state.item = null;
   state.ticked = new Set((asked && post ? owed : items).map(item => item.itemId));
-  if (asked && !owed.length) notice('analysis-error', changed ? 'Este post mudou desde a primeira busca. Confira o que falta antes de baixar.' : 'O item que faltava não pode ser baixado agora.');
+  if (asked && !owed.length) notice('analysis-error', !positions ? 'Este post tem vários itens. Marque o que quer baixar.' : changed ? 'Este post mudou desde a primeira busca. Confira o que falta antes de baixar.' : 'O item que faltava não pode ser baixado agora.');
   $('media-title').textContent = post ? postTitle(items) : itemTitle(items[0]);
   const photo = !post && itemKind(items[0]) === 'photo';
   $('media-thumb').hidden = !photo;
@@ -478,7 +481,7 @@ function selectItem(item) {
   state.item = item;
   if (!item) return;
   const {items} = state.analysis, retry = state.retry;
-  const again = retry && (items.length === 1 || items[retry.position - 1] === item) ? retry : null;
+  const again = retry && (items.length === 1 || retry.changed || items[retry.position - 1] === item) ? retry : null;
   const choice = again?.container === 'gif' && item.videoChoices.find(c => c.container === 'gif') || itemDefault(item);
   renderChoices(choice?.optionId);
   const videoAvailable = capability(state.snapshot, 'video') && item.videoChoices?.length;

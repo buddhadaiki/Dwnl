@@ -758,6 +758,9 @@ test('trying a post again takes every item it still owes', () => {
   const later = [...tasks,task(4,'completed','p2')];
   assert.deepEqual([...retryPositions(later,later[1])].sort(),[2,3]);
   assert.deepEqual([...retryPositions(later,later[3])].sort(),[2,3,4]);
+  // A place counts only among searches that found as many items.
+  const resent = [task(2,'completed','p1',{postItems:5}),task(2,'failed','p2',{postItems:4}),task(3,'failed','p2',{postItems:4})];
+  assert.deepEqual([...retryPositions(resent,resent[2])].sort(),[2,3]);
   // One item sent alone has a place in the post but no post of tasks.
   assert.deepEqual([...retryPositions([task(2,'failed',undefined)],task(2,'failed',undefined))],[2]);
   assert.equal(retryPositions(tasks,{url,state:'failed'}),null);
@@ -1020,6 +1023,21 @@ test('trying again a post that changed ticks nothing and says why', async () => 
     window.document.querySelector('.task[data-id="t2"] [data-action="retry"]').click(); await settle();
     assert.deepEqual(tiles().map(input => input.checked),[false,true,false,false]);
     assert.equal($('analysis-error').hidden,true);
+  });
+  // The first search could read one item only, or the task is older than places.
+  await withWindow('changed-from-one',{tasks:[task(undefined,'failed',{id:'only',postId:undefined})]},() => post(photoItem(1),photoItem(2),photoItem(3)), async ({$,settle,tiles,window}) => {
+    window.document.querySelector('.task[data-id="only"] [data-action="retry"]').click(); await settle();
+    assert.deepEqual(tiles().map(input => input.checked),[false,false,false]);
+    assert.equal($('enqueue-button').disabled,true);
+    assert.equal($('analysis-error').textContent,'Este post tem vários itens. Marque o que quer baixar.');
+  });
+  // No place can be trusted, so whatever the person picks opens as asked before.
+  const sound = task(2,'failed',{mode:'mp3',container:undefined,bitrateKbps:320,postItems:3});
+  await withWindow('changed-mp3',{tasks:[sound]},() => post(videoItem(1,1080),videoItem(2,1080)), async ({$,settle,tiles,window}) => {
+    window.document.querySelector('.task[data-id="t2"] [data-action="retry"]').click(); await settle();
+    tiles()[0].click();
+    assert.equal($('mode-mp3').checked,true);
+    assert.equal(checked(window,'bitrate'),'320');
   });
   // One item left opens at its own options, under the same warning.
   await withWindow('changed-single',{tasks:[task(1,'completed'),task(2,'failed')]},() => post(photoItem(1)), async ({$,settle,window}) => {

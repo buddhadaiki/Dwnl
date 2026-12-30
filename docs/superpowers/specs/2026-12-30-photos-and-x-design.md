@@ -30,7 +30,7 @@ Uma foto é **mais uma escolha em `videoChoices`**, com `container` `jpg` ou `pn
 ## Limites que não mudam
 
 - Só hosts da lista do adaptador, IP público fixado, HTTPS, sem cookies, sem conta, sem captcha, sem serviço de terceiros. 401, 403 e 429 encerram. Isso vale também para as miniaturas: a primeira recusa acaba com elas, sem derrubar a busca.
-- Um post do X que cita outro traz só a própria mídia. A do post citado entra quando o post não tem nenhuma.
+- Um post do X que cita outro traz só a própria mídia. A do post citado entra quando o post não tem nenhuma. Se ele também não tem texto, o nome do arquivo é o de quem fez a mídia citada.
 - `tiktokcdn-eu.com` entra na lista de hosts: é o servidor de fotos do TikTok para a Europa, ao lado do `-us` que já estava lá.
 - O único `Authorization` aceito é o valor público fixo do yt-dlp (`TwitterIE._AUTH`), e só em dois endereços: `POST https://api.x.com/1.1/guest/activate.json` e `GET https://x.com/i/api/graphql/<TwitterIE._GRAPHQL_ENDPOINT>`. O `x-guest-token` só vai no segundo. Um redirecionamento para fora deles perde os dois.
 - A identidade salva de vídeos e MP3 já na fila não muda. Todo campo novo salvo é opcional.
@@ -63,7 +63,7 @@ Uma foto é **mais uma escolha em `videoChoices`**, com `container` `jpg` ou `pn
 ### Fila
 - Depois de reabrir o app, os itens de um post que ainda esperam usam uma busca só, em vez de repetir a busca a cada item.
 - Os itens de um envio compartilham `postId`. Se um deles falha porque o site recusou, os que ainda esperam falham juntos, com uma mensagem que diz isso.
-- Uma ação cancela os itens do post que ainda esperam. "Tentar de novo" busca o link e marca os itens daquele post que não foram baixados. Se o post tiver agora outro número de itens, nada vem marcado e a tela avisa.
+- Uma ação cancela os itens do post que ainda esperam. "Tentar de novo" busca o link e marca os itens daquele post que não foram baixados. Se o post tiver agora outro número de itens, nada vem marcado e a tela avisa. O mesmo vale quando a primeira busca só achou um item e a nova acha vários.
 - Um aviso por post quando o último item termina, não um por arquivo.
 
 ### Miniaturas

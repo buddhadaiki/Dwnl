@@ -187,6 +187,22 @@ class PostTests(unittest.TestCase):
                 _, result = self.read(self.quote(quoted))
                 self.assertEqual([entry['id'][-1] for entry in result['entries']], ['3', '4'])
 
+    def test_quoted_photo_without_words_is_named_after_who_made_it(self):
+        quoted = tweet(media('photo', 3), text='')
+        quoted['core']['user_results']['result']['legacy']['name'] = 'Bruno'
+        for wrap in (lambda post: post, lambda post: {'__typename': 'TweetWithVisibilityResults', 'tweet': post}):
+            for text, expected in (('https://t.co/quoted', 'Foto de Bruno'), ('', 'Foto de Bruno'), ('Olha isso https://t.co/quoted', 'Fixture - Olha isso')):
+                with self.subTest(text=text, wrapped=wrap(quoted)['__typename']):
+                    _, result = self.read({**tweet(text=text, is_quote_status=True), 'quoted_status_result': {'result': wrap(quoted)}})
+                    self.assertEqual(result['entries'][0]['title'], expected)
+            # A video card of its own is still the author's.
+            card = ('unified_card', {'unified_card': '{"media_entities": {"1": {"type": "video", "id_str": "900000000000000002", "video_info": {"variants": [{"bitrate": 832000, "content_type": "video/mp4", "url": "https://video.twimg.com/media2/640x360/clip.mp4"}]}}}}'})
+            _, result = self.read({**tweet(text='', card=card, is_quote_status=True), 'quoted_status_result': {'result': wrap(quoted)}})
+            self.assertIn('Vídeo de Fixture', [entry['title'] for entry in result.get('entries') or [result]])
+            # And so is a photo.
+            _, result = self.read({**tweet(media('photo', 1), text='', is_quote_status=True), 'quoted_status_result': {'result': wrap(quoted)}})
+            self.assertEqual(result['entries'][0]['title'], 'Foto de Fixture')
+
     def test_numbers_survive_long_names_and_follow_the_list(self):
         post = tweet(media('photo', 1, media_url_https=None), media('photo', 2), media('photo', 3), text='palavra ' * 40)
         post['core']['user_results']['result']['legacy']['name'] = 'N' * 50

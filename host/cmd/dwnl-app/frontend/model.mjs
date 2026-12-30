@@ -201,12 +201,12 @@ export function postPending(tasks, postId) {
 
 // The places in the post that "Tentar de novo" ticks: the row's own item and
 // what the post still owes. Files in the queue or saved by another attempt stay
-// out; the MP3 of a video is another file. Null when the task is not part of a
-// post.
+// out; the MP3 of a video is another file, and so is the same place in a search
+// that found another number of items. Null when the task is not part of a post.
 export function retryPositions(tasks, task) {
   if (!task.position) return null;
   const file = t => [t.position, t.mode, t.container].join();
-  const settled = new Set(tasks.filter(t => t.url === task.url && (t.state === 'completed' || !terminalStates.has(t.state))).map(file));
+  const settled = new Set(tasks.filter(t => t.url === task.url && t.postItems === task.postItems && (t.state === 'completed' || !terminalStates.has(t.state))).map(file));
   const owed = tasks.filter(t => task.postId && t.postId === task.postId && !settled.has(file(t)));
   return new Set([task.position, ...owed.map(t => t.position)]);
 }
