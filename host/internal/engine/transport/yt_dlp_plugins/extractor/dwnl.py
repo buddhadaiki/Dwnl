@@ -1003,7 +1003,8 @@ class _Twitter(_CookieFreeMixin, TwitterIE):
             title = str(item.get('title') or '')
             if entries:
                 title = re.sub(r' #\d+$', '', title)  # _number_titles counts the items that can be saved.
-            # A post without text would be named "Author - ".
+            if not str(item.get('description') or '').strip() and item.get('uploader'):
+                title = ('Foto de ' if _is_photo(item) else 'Vídeo de ') + item['uploader']  # Upstream says "Author - ".
             item['title'] = re.sub(r' -\s*$', '', title).strip() or 'Post do X'
         return info
 

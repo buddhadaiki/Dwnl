@@ -58,8 +58,11 @@ type Task struct {
 	URL    string `json:"url"`
 	Title  string `json:"title"`
 	// Position counts from 1 and is absent when the post has a single item.
-	Position int                    `json:"position,omitempty"`
-	Mode     contracts.DownloadMode `json:"mode"`
+	Position int `json:"position,omitempty"`
+	// PostItems is how many items the search found, asked for or not. Another
+	// number on a new search means that the positions may have moved.
+	PostItems int                    `json:"postItems,omitempty"`
+	Mode      contracts.DownloadMode `json:"mode"`
 	// Container is set only for photos and GIFs; anything else reads as before.
 	Container     string                   `json:"container,omitempty"`
 	BitrateKbps   int                      `json:"bitrateKbps,omitempty"`

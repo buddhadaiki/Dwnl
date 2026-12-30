@@ -38,15 +38,29 @@ Também com o app de verdade:
 
 **Vídeo do TikTok recusado depois de baixar.** O app exigia o tamanho exato que a página anuncia. O TikTok anuncia 576 × 1024, mas parte dos arquivos tem 540 × 960. Dos 4 vídeos medidos, 2 eram assim, e falhariam em toda tentativa com "O arquivo não passou na verificação". A regra existia desde a primeira versão do download. Agora o app aceita até 10% de diferença com a mesma proporção. Outra proporção ou outra qualidade continua sendo recusada (`TestListedSizeMayDifferSlightlyFromTheFile`).
 
-**Vídeo do TikTok sem legenda salvo como "Media".** Agora se chama `Vídeo de <usuário>`.
+**Vídeo do TikTok sem legenda salvo como "Media".** Agora se chama `Vídeo de <usuário>`. Conferido na janela de verdade: `Vídeo de hankgreen1.mp4`.
 
-**Uma busca por foto depois de reabrir o app.** Cada foto levava cerca de 13 s, porque repetia a busca do post. Agora os itens de um post dividem uma busca (`TestItemsOfAPostShareOneNewSearchAfterRestart`: 5 buscas para dois posts viraram 2).
+**Uma busca por foto depois de reabrir o app.** Cada foto levava cerca de 13 s, porque repetia a busca do post. Agora os itens de um post dividem uma busca (`TestItemsOfAPostShareOneNewSearchAfterRestart`: 5 buscas para dois posts viraram 2). Medido na janela de verdade, com o app fechado depois da 3ª foto de 16: a primeira retomada levou 10 s, com a busca, e as seguintes de 4 a 6 s cada.
 
 **Clique duplo na extensão.** Punha o post inteiro duas vezes na fila. Agora a seleção sai do painel depois do envio.
 
 **GIF do X na extensão.** Abria sem nada escolhido, com o botão desligado. Agora abre em MP4.
 
 Uma revisão independente também achou e confirmou problemas menores, todos corrigidos: foto JPEG progressiva válida recusada, miniatura maliciosa capaz de travar a busca, som com capa recusado, avisos fora da área visível e título comprido que escondia o número da foto.
+
+## Revisão independente
+
+Depois do commit das features, quatro revisores que não escreveram o código leram a mudança: três com a skill de code review (motor, app e extensão) e um com a de segurança. Outros quatro tentaram refutar cada achado. Nenhum achado foi alto ou médio.
+
+| Achado | Veredicto | O que foi feito |
+|---|---|---|
+| "Tentar de novo" podia marcar outra foto, sem avisar, quando o post mudou e nem todos os itens tinham sido pedidos | Confirmado, leve | A tarefa guarda quantos itens o post tinha. Com outro número, nada vem marcado e a tela avisa |
+| Post do X sem texto era salvo só com o nome do autor | Confirmado, leve | `Foto de <usuário>` ou `Vídeo de <usuário>`, como nos outros sites. Testado só com respostas simuladas |
+| Título com quebra de linha salvo por versões antigas esticava a linha, na janela e no painel | Confirmado, leve | A linha volta a ter uma altura só. Medido nos dois |
+| Uma foto feita de má-fé podia segurar a fila por muitos minutos ao ser conferida | Defeito provado no código; não se sabe se algum site entregaria o arquivo | A conferência para em 1 minuto e a foto é recusada |
+| Um post apagado seria buscado de novo para cada item | Refutado | Nada. A recusa do site já para o post inteiro |
+
+A revisão de segurança também leu a política de rede, os nomes de arquivo, os argumentos do yt-dlp e do FFmpeg, as mensagens da extensão e o que é mostrado na tela, sem outros achados.
 
 ## Suítes automáticas
 

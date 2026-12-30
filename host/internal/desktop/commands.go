@@ -211,7 +211,11 @@ func (s *Service) accept(postID string, entries []enqueuePayload) ([]Task, error
 			return nil, errors.New("Não foi possível confirmar a identidade da mídia.")
 		}
 		title, position, container := describeChoice(a, p.StartPayload)
-		task := Task{ID: hostruntime.NewID(), RequestID: p.RequestID, PostID: postID, URL: a.SourceURL, Title: title, Position: position, Mode: p.Mode, Container: container, BitrateKbps: p.BitrateKbps, State: "queued", CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+		postItems := 0
+		if position > 0 {
+			postItems = len(a.Items)
+		}
+		task := Task{ID: hostruntime.NewID(), RequestID: p.RequestID, PostID: postID, URL: a.SourceURL, Title: title, Position: position, PostItems: postItems, Mode: p.Mode, Container: container, BitrateKbps: p.BitrateKbps, State: "queued", CreatedAt: time.Now().UTC().Format(time.RFC3339)}
 		added = append(added, queuedRecord{Task: task, Selection: p.StartPayload, Identity: identity, Fingerprint: fingerprint(p.StartPayload), DestinationPath: destination})
 		tasks = append(tasks, task)
 	}

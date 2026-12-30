@@ -242,7 +242,7 @@ p{text-wrap:pretty}
 .task-title{flex:1;min-width:0;font-size:14px;line-height:20px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* A long title gives way; the number of the item in its post stays. */
 .task-head .task-title{display:flex}
-.task-title span{white-space:pre}
+.task-title span+span{white-space:pre}
 .task-title span:first-child{overflow:hidden;text-overflow:ellipsis}
 .task-percent{color:var(--accent-text);font-size:20px;line-height:24px;font-weight:600;font-variant-numeric:tabular-nums}
 .task-meta{display:flex;flex-wrap:wrap;gap:0 6px;margin-top:2px;color:var(--text-2);font-size:12px;line-height:16px;font-variant-numeric:tabular-nums}

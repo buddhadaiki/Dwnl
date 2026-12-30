@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"io"
 	"os"
+	"time"
 )
 
 const (
@@ -18,6 +19,9 @@ const (
 	// Counted in 1024s so that photos from 64 MP phones (9248x6936) fit.
 	maxPhotoPixels = 64 << 20
 )
+
+// How long one photo may take to decode: 64 MP takes under 4 s.
+var maxPhotoTime = time.Minute
 
 const gifContainer = "gif"
 
@@ -70,7 +74,9 @@ func verifyPhoto(ctx context.Context, path string) (container string, width, hei
 	raw, err := readBounded(ctx, path, maxPhotoBytes)
 	if err == nil {
 		var img image.Image
-		if img, container, err = decodePhoto(ctx, raw, maxPhotoPixels); err == nil {
+		limited, cancel := context.WithTimeout(ctx, maxPhotoTime)
+		defer cancel()
+		if img, container, err = decodePhoto(limited, raw, maxPhotoPixels); err == nil {
 			size := img.Bounds().Size()
 			return container, size.X, size.Y, nil
 		}

@@ -359,7 +359,7 @@ func (s *Service) validateQueueRecord(r queuedRecord) error {
 	if r.Task.Mode != r.Selection.Mode || r.Task.BitrateKbps != r.Selection.BitrateKbps || r.Task.Title == "" || len(r.Task.Title) > 4096 || len(r.Task.CreatedAt) > 64 {
 		return ErrCorruptQueue
 	}
-	if r.Task.PostID != "" && (len(r.Task.PostID) > maxPostIDLength || !idPattern.MatchString(r.Task.PostID)) || r.Task.Position < 0 || r.Task.Position > maxPostItems {
+	if r.Task.PostID != "" && (len(r.Task.PostID) > maxPostIDLength || !idPattern.MatchString(r.Task.PostID)) || r.Task.Position < 0 || r.Task.Position > maxPostItems || r.Task.PostItems < 0 {
 		return ErrCorruptQueue
 	}
 	if r.Task.Container != "" && (r.Task.Mode != contracts.ModeVideo || !imageContainer(r.Task.Container)) {

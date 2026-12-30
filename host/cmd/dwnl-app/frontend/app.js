@@ -423,11 +423,12 @@ function updateSelection() {
 
 // What the search found: a post with several items opens as tiles, all ticked
 // unless a retry only owes some; anything else opens at its own options. A post
-// with fewer items than it had lost some, so the places a retry knows may now be
-// other items: the person picks.
+// with another number of items gained or lost some, so the places a retry knows
+// may now be other items: the person picks. Older tasks do not have the number,
+// only the last place that was asked for.
 function openSelection() {
   const items = state.analysis.items, post = items.length > 1;
-  const asked = state.retry?.positions, changed = asked && items.length < state.retry.last;
+  const asked = state.retry?.positions, {count, last} = state.retry ?? {}, changed = asked && (count ? items.length !== count : items.length < last);
   const owed = items.filter((item, index) => asked?.has(index + 1) && !changed && usable(item));
   state.item = null;
   state.ticked = new Set((asked && post ? owed : items).map(item => item.itemId));
@@ -873,7 +874,7 @@ async function retryTask(id) {
   input.dispatchEvent(new window.Event('input'));
   const {tasks} = state.snapshot;
   const last = Math.max(...tasks.filter(t => t.url === task.url).map(t => t.position ?? 0));
-  state.retry = {mode:task.mode, container:task.container, position:task.position, positions:retryPositions(tasks, task), last};
+  state.retry = {mode:task.mode, container:task.container, position:task.position, positions:retryPositions(tasks, task), count:task.postItems, last};
   const bitrate = task.mode === 'mp3' && task.bitrateKbps && $('bitrate-' + task.bitrateKbps);
   if (bitrate) bitrate.checked = true;
   input.focus({preventScroll:true});
