@@ -370,6 +370,15 @@ def checked_url(raw, platform):
     return parsed
 
 
+def https_target(source, target):
+    # YouTube redirects some Shorts to their own address in plain http. The same
+    # address is asked over https, as a browser does. Any other http is refused.
+    parsed = urllib.parse.urlsplit(target)
+    if source.scheme == 'https' and parsed.scheme == 'http' and parsed.netloc.lower() == source.netloc.lower():
+        return urllib.parse.urlunsplit(parsed._replace(scheme='https'))
+    return target
+
+
 def public_addresses(host, port, resolver=socket.getaddrinfo):
     endpoints = []
     try:
@@ -385,9 +394,11 @@ def public_addresses(host, port, resolver=socket.getaddrinfo):
         endpoint = (str(address), port)
         if endpoint not in endpoints:
             endpoints.append(endpoint)
-    if not endpoints or len(endpoints) > 16:
-        raise policy_error('DNS has no bounded public address set')
-    return endpoints
+    if not endpoints:
+        raise policy_error('DNS returned no address')
+    # YouTube names answer 16 to 20 addresses. All were checked above; the cap
+    # only bounds how many are tried.
+    return endpoints[:16]
 
 
 def dial_public(host, port, timeout, secure):
@@ -630,7 +641,7 @@ class DwnlRH(RequestHandler):
                 connection.close()
                 if not location:
                     raise TransportError('DWNL_NETWORK_ERROR: redirect has no target')
-                following = urllib.parse.urljoin(url, location)
+                following = https_target(parsed, urllib.parse.urljoin(url, location))
                 next_url = checked_url(following, STATE['platform'])
                 if parsed.scheme == 'https' and next_url.scheme != 'https':
                     raise policy_error('HTTPS downgrade redirect')

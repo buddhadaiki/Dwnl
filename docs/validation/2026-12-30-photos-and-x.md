@@ -46,6 +46,10 @@ Também com o app de verdade:
 
 **GIF do X na extensão.** Abria sem nada escolhido, com o botão desligado. Agora abre em MP4.
 
+**Short do YouTube bloqueado pelo próprio Dwnl, de vez em quando.** Achado no teste do app instalado: uma busca e um download falharam com "O acesso à rede foi bloqueado pela proteção do Dwnl", e o mesmo link passou depois. Às vezes o YouTube responde com um redirecionamento para o mesmo endereço em `http://`. Aconteceu em 5 de 39 buscas seguidas do mesmo Short. O app recusa conexão sem criptografia e desistia. Agora ele pede o mesmo endereço em `https`, como os navegadores. Redirecionamento em `http` para outro site ou outra porta continua recusado (`test_redirect_to_the_same_host_in_http_is_followed_over_tls_only`).
+
+**Limite de endereços apertado para o YouTube.** O app recusava um site com mais de 16 endereços. `www.youtube.com` respondia com exatamente 16 durante o teste, e o nome por trás dele, `youtube-ui.l.google.com`, com 20. Não foi a causa da falha acima. Agora o app confere todos os endereços e tenta os 16 primeiros; um endereço interno no meio da lista continua bloqueando (`test_long_public_answers_are_shortened_only_after_every_address_is_checked`).
+
 Uma revisão independente também achou e confirmou problemas menores, todos corrigidos: foto JPEG progressiva válida recusada, miniatura maliciosa capaz de travar a busca, som com capa recusado, avisos fora da área visível e título comprido que escondia o número da foto.
 
 ## Revisão independente
@@ -73,7 +77,7 @@ Outro revisor leu depois só as correções acima, em duas passadas, e achou cin
 ## Suítes automáticas
 
 - Go, `go test -p 1 ./... -count=1`: todos os 14 pacotes com testes passaram, com e sem os binários reais. `go vet` limpo.
-- Adaptador Python: 130 testes passaram.
+- Adaptador Python: 132 testes passaram.
 - Janela: 53 testes passaram. Typecheck limpo.
 - TypeScript: 355 passaram e 3 falharam. As falhas, e o arquivo `tests/integration/native.test.ts`, que não abre, dependem de arquivos ausentes nesta máquina: ZIPs do Deno e do FFmpeg, binários em `.tools/media` e `dwnl-test-harness.exe`. Com o computador muito carregado, os testes do instalador também estouram o limite de tempo; repetidos com folga, passaram.
 
