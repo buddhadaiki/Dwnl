@@ -1,4 +1,4 @@
-/* Follows the Windows light/dark setting; royal blue is the only accent.
+/* Follows the Windows light/dark setting; royal blue is the only accent, and red is only for the logo and errors.
    Windows 11 shell: the sidebar sits on the window's base colour and the page
    is a lighter layer with a rounded top-left corner.
    Radii: controls 6, surfaces 10, badges and dots round. */
@@ -7,6 +7,7 @@
   --stroke:rgb(0 0 0/.065);--stroke-strong:rgb(0 0 0/.15);--divider:rgb(0 0 0/.07);
   --text:#1b1b1b;--text-2:#5b5b5b;--text-3:#727272;
   --accent:#4169e1;--accent-hover:#3a5fd2;--accent-press:#3354bb;--accent-text:#2c50bd;--accent-soft:rgb(65 105 225/.09);
+  --brand:#e8202c;--brand-soft:rgb(232 32 44/.08);
   --success:#0f7b0f;--danger:#c42b1c;--danger-soft:rgb(196 43 28/.07);--caution:#9d5d00;
   --shadow-card:0 0 0 1px var(--stroke),0 1px 2px rgb(0 0 0/.04);--shadow-pop:0 0 0 1px rgb(0 0 0/.08),0 12px 40px rgb(0 0 0/.16);
   --r-control:6px;--r-surface:10px;--ease:cubic-bezier(.2,0,0,1)}
@@ -14,7 +15,7 @@
   --base:#1c1c1c;--layer:#222;--surface:#2b2b2b;--surface-hover:#323232;--sunken:#1d1d1d;--field:#1f1f1f;--thumb:#474747;--nav-hover:rgb(255 255 255/.04);--nav-selected:rgb(255 255 255/.065);
   --stroke:rgb(255 255 255/.075);--stroke-strong:rgb(255 255 255/.15);--divider:rgb(255 255 255/.065);
   --text:#f3f3f3;--text-2:#c2c2c2;--text-3:#9b9b9b;
-  --accent-text:#93acff;--accent-soft:rgb(65 105 225/.2);
+  --accent-text:#93acff;--accent-soft:rgb(65 105 225/.2);--brand-soft:rgb(232 32 44/.14);
   --success:#6ccb5f;--danger:#ff99a4;--danger-soft:rgb(255 153 164/.1);--caution:#fce100;
   --shadow-card:0 0 0 1px var(--stroke);--shadow-pop:0 0 0 1px rgb(255 255 255/.08),0 16px 48px rgb(0 0 0/.5)}}
 
@@ -36,8 +37,7 @@ p{text-wrap:pretty}
 .icon{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .hint{color:var(--text-2);font-size:12px;line-height:16px}
 .card{border-radius:var(--r-surface);background:var(--surface);box-shadow:var(--shadow-card)}
-.brand-mark{width:22px;height:22px;flex:none;fill:var(--accent)}
-.brand-tray{fill:none;stroke:var(--accent);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.brand-mark{width:22px;height:22px;flex:none;fill:var(--brand)}
 .status-dot{width:8px;height:8px;flex:none;border-radius:50%;background:var(--caution)}
 
 /* Shell */
@@ -255,7 +255,7 @@ select option{background:var(--surface);color:var(--text)}
 .task-actions button::after,.link-button::after,.field-button::after{content:"";position:absolute;inset:-4px 0}
 .recovery{display:flex;align-items:center;justify-content:space-between;gap:16px}
 .empty-state{display:flex;flex-direction:column;align-items:center;padding:44px 24px 40px;text-align:center}
-.empty-mark{display:grid;place-items:center;width:56px;height:56px;margin-bottom:16px;border-radius:14px;background:var(--accent-soft)}
+.empty-mark{display:grid;place-items:center;width:56px;height:56px;margin-bottom:16px;border-radius:14px;background:var(--brand-soft)}
 .empty-mark .brand-mark{width:30px;height:30px}
 .empty-state h3{font-size:16px;line-height:22px;font-weight:600}
 .empty-state p{max-width:380px;margin-top:6px;color:var(--text-2);font-size:13px;line-height:18px}

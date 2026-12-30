@@ -25,8 +25,7 @@ p{text-wrap:pretty}
 /* Top bar */
 .topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;height:52px;margin:0 -16px;padding:0 16px;border-bottom:1px solid var(--divider)}
 .brand{display:flex;align-items:center;gap:8px;font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.1px}
-.brand-mark{width:22px;height:22px;fill:var(--accent)}
-.brand-tray{fill:none;stroke:var(--accent);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.brand-mark{width:22px;height:22px;fill:#e8202c}
 .connection{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px;color:var(--text-2)}
 .connection::before{content:"";flex:none;width:8px;height:8px;border-radius:50%;background:var(--danger)}
 .connection[data-state=connected]::before{background:var(--success)}
