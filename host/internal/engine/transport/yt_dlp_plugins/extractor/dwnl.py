@@ -6,7 +6,9 @@ singleton request director below; TLS connects to an already checked IP.
 """
 import atexit
 import base64
+import contextlib
 import email.utils
+import functools
 import gzip
 import http.client
 import http.cookiejar
@@ -26,12 +28,14 @@ import urllib.parse
 from html.parser import HTMLParser
 
 from yt_dlp.cookies import YoutubeDLCookieJar
+from yt_dlp.dependencies import certifi
 from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.extractor.youtube import YoutubeIE
 from yt_dlp.extractor.youtube._base import INNERTUBE_CLIENTS
 from yt_dlp.extractor.instagram import InstagramIE
 from yt_dlp.extractor.tiktok import TikTokIE, TikTokVMIE
 from yt_dlp.extractor.twitter import TwitterIE
+from yt_dlp.networking._helper import ssl_load_certs
 from yt_dlp.networking.common import Request, RequestHandler, Response, _REQUEST_HANDLERS
 from yt_dlp.networking.exceptions import RequestError, TransportError, HTTPError
 from yt_dlp.utils import ExtractorError, traverse_obj, unescapeHTML, update_url_query
@@ -401,6 +405,22 @@ def public_addresses(host, port, resolver=socket.getaddrinfo):
     return endpoints[:16]
 
 
+@functools.lru_cache(maxsize=1)
+def tls_context():
+    # Windows stores a root certificate only once a program asks the system to
+    # check it, and Python reads just the stored ones. On a new Windows those of
+    # YouTube and X are missing, so the list shipped with yt-dlp is added. The
+    # stored ones stay: an antivirus or a company network may need its own.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    # Unlike create_default_context, this skips a stored certificate that Python
+    # cannot read instead of failing every connection.
+    ssl_load_certs(context, use_certifi=False)
+    if certifi:
+        with contextlib.suppress(OSError):  # Damaged list: Windows's own still work.
+            context.load_verify_locations(cafile=certifi.where())
+    return context
+
+
 def dial_public(host, port, timeout, secure):
     # Resolve once. socket.connect receives a numeric endpoint, so rebinding
     # between validation and connection cannot change the destination.
@@ -415,7 +435,7 @@ def dial_public(host, port, timeout, secure):
             if peer != ipaddress.ip_address(address):
                 raise policy_error('connected peer differs from checked address')
             if secure:
-                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+                sock = tls_context().wrap_socket(sock, server_hostname=host)
             return sock
         except (OSError, ssl.SSLError) as error:
             sock.close()
