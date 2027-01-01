@@ -76,7 +76,7 @@ func TestVerifyPhotoNamesTheContainerAfterTheBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The day this decodes, wholeRestartedJPEG can go.
+	// The day this decodes, decodesByColor can go.
 	if _, _, err := decodePhoto(context.Background(), restarted, maxPhotoPixels); err == nil {
 		t.Error("Go now decodes a progressive JPEG with restarts")
 	}
@@ -115,30 +115,64 @@ func TestVerifyPhotoRejectsEveryTruncation(t *testing.T) {
 	}
 }
 
-// Go cannot decode these, so their structure stands for the pixels.
+// Go refuses these whole, so each color is decoded by itself.
 func TestVerifyPhotoRejectsABrokenRestartedJPEG(t *testing.T) {
 	whole, _ := base64.StdEncoding.DecodeString(restartedJPEG)
-	for cut := range whole {
-		if wholeRestartedJPEG(whole[:cut]) {
-			t.Errorf("accepted with %d of %d bytes", cut, len(whole))
-		}
-	}
-	// A block lost in the middle breaks the count of the markers.
+	frame, interval, scan := bytes.Index(whole, []byte{0xff, 0xc2}), bytes.Index(whole, []byte{0xff, 0xdd}), bytes.Index(whole, []byte{0xff, 0xda})
 	first, second := bytes.Index(whole, []byte{0xff, 0xd0}), bytes.Index(whole, []byte{0xff, 0xd1})
-	if first < 0 || second < first {
+	if frame < 0 || interval < frame || scan < interval || first < scan || second < first {
 		t.Fatal("fixture has no restart markers")
 	}
-	missing := append(bytes.Clone(whole[:first]), whole[second:]...)
-	for name, data := range map[string][]byte{"cut short": whole[:len(whole)-2], "missing block": missing} {
-		_, _, _, err := verifyPhoto(context.Background(), writePhoto(t, data))
-		if err == nil {
-			t.Errorf("%s accepted", name)
+	// A scan of the third color alone, with its table.
+	third := bytes.Index(whole, []byte{0xff, 0xda, 0, 8, 1, 3})
+	alone := whole[bytes.LastIndex(whole[:third], []byte{0xff, 0xc4}) : third+bytes.Index(whole[third:], []byte{0xff, 0xc4})]
+	gray := []byte{0xff, 0xc2, 0, 11, 8, 0, 16, 0, 24, 1, 1, 0x11, 0}
+	without := func(from, to int) []byte { return append(bytes.Clone(whole[:from]), whole[to:]...) }
+	broken := map[string][]byte{
+		"missing block":  without(first, second),
+		"damaged header": without(first-10, first),
+		"no scans":       append(bytes.Clone(whole[:scan]), 0xff, 0xd9),
+		"two frames":     bytes.Join([][]byte{whole[:frame], gray, whole[frame:scan], alone, {0xff, 0xd9}}, nil),
+		"unknown color":  bytes.Replace(whole, []byte{0xff, 0xda, 0, 8, 1, 3}, []byte{0xff, 0xda, 0, 8, 1, 9}, 1),
+		"only tables":    append(bytes.Clone(whole[:interval]), append(bytes.Repeat(whole[interval:scan], 1<<18), whole[scan:]...)...),
+	}
+	for cut := range whole {
+		broken[fmt.Sprintf("%d of %d bytes", cut, len(whole))] = whole[:cut]
+	}
+	// The markers stay in order, and the data before one of them is gone.
+	for at := first; at+1 < len(whole); at++ {
+		if whole[at] != 0xff || whole[at+1] < 0xd0 || whole[at+1] > 0xd7 {
 			continue
 		}
-		code(t, err, contracts.InvalidOutput)
+		start := at
+		for start > scan && whole[start-1] != 0xff {
+			start--
+		}
+		if whole[start] >= 0xd0 && whole[start] <= 0xd7 {
+			broken[fmt.Sprintf("no data before the marker at %d", at)] = without(start+1, at)
+		}
 	}
-	// Other files Go refuses get no second chance.
-	if progressive, _ := base64.StdEncoding.DecodeString(progressiveJPEG); wholeRestartedJPEG(progressive) || wholeRestartedJPEG(testJPEG(t, 24, 16)) {
+	for name, data := range broken {
+		if _, _, _, err := verifyPhoto(context.Background(), writePhoto(t, data)); err == nil {
+			t.Errorf("accepted: %s", name)
+		} else {
+			code(t, err, contracts.InvalidOutput)
+		}
+	}
+}
+
+// Decoding in parts is for these files only, and shares their time limit.
+func TestDecodingByColorIsLimited(t *testing.T) {
+	whole, _ := base64.StdEncoding.DecodeString(restartedJPEG)
+	if !decodesByColor(context.Background(), whole) {
+		t.Fatal("good file refused")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if decodesByColor(ctx, whole) {
+		t.Fatal("decoded after the limit")
+	}
+	if progressive, _ := base64.StdEncoding.DecodeString(progressiveJPEG); decodesByColor(context.Background(), progressive) || decodesByColor(context.Background(), testJPEG(t, 24, 16)) {
 		t.Error("the exception reaches files without restarts")
 	}
 }

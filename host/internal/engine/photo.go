@@ -81,7 +81,7 @@ func verifyPhoto(ctx context.Context, path string) (container string, width, hei
 			return container, size.X, size.Y, nil
 		}
 		// The header passed the limits when only the decoding failed.
-		if format := jpeg.FormatError(""); container == "jpg" && errors.As(err, &format) && wholeRestartedJPEG(raw) {
+		if format := jpeg.FormatError(""); container == "jpg" && errors.As(err, &format) && decodesByColor(limited, raw) {
 			if size, e := jpeg.DecodeConfig(bytes.NewReader(raw)); e == nil {
 				return container, size.Width, size.Height, nil
 			}
@@ -93,13 +93,22 @@ func verifyPhoto(ctx context.Context, path string) (container string, width, hei
 	return "", 0, 0, protocolError(contracts.InvalidOutput, "The downloaded photo is incomplete or is not a JPEG or PNG image.")
 }
 
-// wholeRestartedJPEG reports a complete progressive JPEG with restart markers
-// and reduced color. Go counts the markers per group of blocks where a scan of
-// one color has them per block, so it refuses good files that every viewer
-// opens. In place of the pixels, the markers themselves have to be in order,
-// from the first to the end of the image.
-func wholeRestartedJPEG(raw []byte) bool {
-	grouped, interval := false, false
+// decodesByColor decodes a complete progressive JPEG with restart markers and
+// reduced color. Go counts the markers per group of blocks where a scan of one
+// color has them per block, so it refuses good files that every viewer opens.
+// As a gray picture of its own, a color has one block per group and the counts
+// agree. The scans that mix colors are counted right and keep the real header.
+func decodesByColor(ctx context.Context, raw []byte) bool {
+	// Part 0 has the scans that mix colors. Each color has a part after it.
+	var parts [5]struct {
+		data  []byte
+		scans int
+	}
+	for p := range parts {
+		parts[p].data = append(parts[p].data, raw[:2]...)
+	}
+	var colors []byte // ID, sampling and table of each color.
+	grouped, interval, tables := false, false, 0
 	for i := 2; i+2 <= len(raw) && raw[i] == 0xff; {
 		marker := raw[i+1]
 		if marker == 0xff {
@@ -107,37 +116,78 @@ func wholeRestartedJPEG(raw []byte) bool {
 			continue
 		}
 		if marker == 0xd9 {
-			return grouped && interval
+			if !grouped || !interval {
+				return false
+			}
+			decoded := false
+			for _, part := range parts {
+				if part.scans == 0 {
+					continue
+				}
+				r := bytes.NewReader(append(part.data, 0xff, 0xd9))
+				if _, err := jpeg.Decode(contextReader{ctx: ctx, r: r}); err != nil {
+					return false
+				}
+				decoded = true
+			}
+			return decoded
 		}
 		if i+4 > len(raw) {
 			return false
 		}
-		end := i + 2 + int(raw[i+2])<<8 + int(raw[i+3])
+		start, end := i, i+2+int(raw[i+2])<<8+int(raw[i+3])
 		if end < i+4 || end > len(raw) {
 			return false
 		}
-		switch marker {
-		case 0xc2:
-			// Each color says how many of its blocks go in a group: 0x11 is one.
-			for color := i + 11; color < end; color += 3 {
-				grouped = grouped || raw[color] != 0x11
-			}
-		case 0xdd:
-			interval = end == i+6 && raw[i+4]|raw[i+5] != 0
-		}
+		segment := raw[start:end]
 		i = end
-		if marker != 0xda {
-			continue
-		}
-		// The data of a scan goes on until a marker that is not one of its own.
-		for restart := byte(0xd0); i+1 < len(raw); i++ {
-			if raw[i] != 0xff || raw[i+1] == 0 || raw[i+1] == 0xff {
-				continue
+		switch {
+		case marker == 0xc2:
+			if colors != nil || len(segment) < 13 || len(segment) > 22 || len(segment) != 10+3*int(segment[9]) {
+				return false
 			}
-			if raw[i+1] != restart {
-				break
+			colors = segment[10:]
+			across, down := 1, 1
+			for c := 1; c < len(colors); c += 3 {
+				across, down = max(across, int(colors[c]>>4)), max(down, int(colors[c]&15))
+				// Each color says how many of its blocks go in a group: 0x11 is one.
+				grouped = grouped || colors[c] != 0x11
 			}
-			restart = 0xd0 + (restart+1)%8
+			parts[0].data = append(parts[0].data, segment...)
+			height, width := int(segment[5])<<8+int(segment[6]), int(segment[7])<<8+int(segment[8])
+			for c := 0; c < len(colors); c += 3 {
+				h, w := (height*int(colors[c+1]&15)+down-1)/down, (width*int(colors[c+1]>>4)+across-1)/across
+				part := &parts[1+c/3]
+				part.data = append(part.data, 0xff, 0xc2, 0, 11, segment[4], byte(h>>8), byte(h), byte(w>>8), byte(w), 1, colors[c], 0x11, colors[c+2])
+			}
+		case marker == 0xda:
+			// The data of a scan goes on until a marker that is not one of its own.
+			for ; i+1 < len(raw); i++ {
+				if raw[i] == 0xff && raw[i+1] != 0 && raw[i+1] != 0xff && raw[i+1]&0xf8 != 0xd0 {
+					break
+				}
+			}
+			// An unknown color ends in part 0, where Go refuses it.
+			part := 0
+			if len(segment) > 5 && segment[4] == 1 {
+				for part = len(colors) / 3; part > 0 && colors[3*part-3] != segment[5]; part-- {
+				}
+			}
+			parts[part].data = append(parts[part].data, raw[start:i]...)
+			parts[part].scans++
+		case marker >= 0xe0:
+			// Notes of cameras and editors, and how the colors are mixed.
+			parts[0].data = append(parts[0].data, segment...)
+		default:
+			// The tables take a few KB. They are copied to every part, so a file
+			// made only of them must not fill the memory.
+			if tables += len(segment); tables > 1<<20 {
+				return false
+			}
+			interval = interval || marker == 0xdd && len(segment) == 6 && segment[4]|segment[5] != 0
+			for p := range parts {
+				parts[p].data = append(parts[p].data, segment...)
+			}
 		}
 	}
 	return false
