@@ -41,7 +41,28 @@ A 0.5.0 foi instalada por cima da 0.4.100 neste PC, pelo instalador, sem forçar
 - **Pela extensão instalada**, num Chrome com perfil temporário e a ponte real: busca nos quatro sites e download de uma foto do Instagram, uma do TikTok e um Short em 1080p. O Short foi buscado 6 vezes seguidas na versão final, sem falha.
 - **No navegador pessoal (Vivaldi)**, em 31/12: a extensão que já estava carregada passou sozinha da 0.4.100 para a 0.5.0 ao abrir o painel. Um vídeo do X foi baixado em 1276 × 720, com áudio.
 
-Uma atualização a partir da 0.4.1 pública não foi testada.
+### Atualização a partir da 0.4.1 pública
+
+Feita em 01/01/2027 no Windows Sandbox (Windows 11, 10.0.26100), com o instalador publicado da 0.4.1 e o instalador da 0.5.0 compilado do commit `a336dce`. A 0.4.1 foi usada antes: dois downloads concluídos, um interrompido, um esperando na fila e o início com o Windows ligado. O instalador novo foi aberto com o app aberto, como o botão **Atualizar** faz.
+
+- **Instalação:** 36 s. O Dwnl fechou sozinho, sem ser forçado. Os componentes (cerca de 175 MB) são baixados de novo na atualização.
+- **Dados:** `desktop-queue.json` e `history.json` ficaram idênticos, byte a byte. O início com o Windows continuou ligado. O Windows lista uma só instalação, a 0.5.0, e a extensão na pasta é a 0.5.0.
+- **Ícone:** a janela e a barra de tarefas já abriram com o logo vermelho, sem reiniciar o Explorer. Não foi testado com o Dwnl fixado na barra.
+- **Fila:** **Continuar fila** terminou os dois downloads que a 0.4.1 deixou parados.
+- **Recursos novos:** uma foto escolhida de um post do X com 4 itens, uma de um carrossel do Instagram com 10 e uma de um slideshow do TikTok com 17. Só a escolhida foi salva.
+- **Volta para a 0.4.1:** com fotos na fila, o programa da 0.4.1 mostra `open desktop state: corrupt private ledger` e não abre. O arquivo da fila não muda, e a 0.5.0 abre tudo de novo. Foi testado só o programa, não o instalador da 0.4.1 por cima.
+
+### Instalação num Windows zerado
+
+Feita no mesmo dia, em outro Sandbox, com o instalador que já tem a correção dos certificados (descrita abaixo). A instalação levou 25 s. No mesmo Windows, o adaptador anterior falhou na conexão com o YouTube, e o app corrigido passou dela.
+
+Foram baixados pela janela: a foto 3 de um post do X, um vídeo do X em 1280 × 720 com áudio, um Reel em 720 × 1280, um vídeo do TikTok em 576 × 1024 com áudio e a foto 5 de um slideshow.
+
+### O que o Sandbox não mostrou
+
+O download do instalador pelo botão **Atualizar** não foi testado, porque a 0.5.0 não está publicada.
+
+Nenhum vídeo do YouTube foi baixado no Sandbox: ele só tem IPv4, e o YouTube respondeu a esse endereço com pedido de acesso restrito. No mesmo PC, fora do Sandbox, a busca falhou igual por IPv4 e funcionou por IPv6. O Dwnl não contorna esse pedido.
 
 ## Defeitos achados nesta validação
 
@@ -58,6 +79,10 @@ Uma atualização a partir da 0.4.1 pública não foi testada.
 **Short do YouTube bloqueado pelo próprio Dwnl, de vez em quando.** Achado no teste do app instalado: uma busca e um download falharam com "O acesso à rede foi bloqueado pela proteção do Dwnl", e o mesmo link passou depois. Às vezes o YouTube responde com um redirecionamento para o mesmo endereço em `http://`. Aconteceu em 5 de 39 buscas seguidas do mesmo Short. O app recusa conexão sem criptografia e desistia. Agora ele pede o mesmo endereço em `https`, como os navegadores. Redirecionamento em `http` para outro site ou outra porta continua recusado (`test_redirect_to_the_same_host_in_http_is_followed_over_tls_only`).
 
 **Limite de endereços apertado para o YouTube.** O app recusava um site com mais de 16 endereços. `www.youtube.com` respondia com exatamente 16 durante o teste, e o nome por trás dele, `youtube-ui.l.google.com`, com 20. Não foi a causa da falha acima. Agora o app confere todos os endereços e tenta os 16 primeiros; um endereço interno no meio da lista continua bloqueando (`test_long_public_answers_are_shortened_only_after_every_address_is_checked`).
+
+**YouTube não abria num Windows recém-instalado.** Achado no teste de atualização: a busca falhava com "A conexão com a plataforma falhou". O Windows só grava um certificado raiz quando algum programa precisa dele pela API do sistema, e o adaptador Python lia apenas os já gravados (`ssl.create_default_context()`). Num Windows zerado, os 7 endereços testados do YouTube e do X falharam, e os 5 do Instagram e do TikTok passaram. Depois de instalar o Dwnl, só os 3 do YouTube continuaram falhando: o instalador baixa os componentes do GitHub, e isso traz o certificado que o X também usa. Um PC que já tem os certificados não mostra o problema. O código era o mesmo na 0.4.1. Agora o app soma a lista de certificados que já vem com o yt-dlp, e os do Windows continuam valendo (`test_new_windows_without_stored_roots_trusts_the_list_shipped_with_yt_dlp`). Com ela, os 12 endereços passaram com a verificação ligada.
+
+**Um certificado ilegível no Windows derrubava todos os sites.** Achado na revisão dessa correção, com um certificado simulado. O Python do yt-dlp recusava a lista inteira do Windows por causa de um só. Agora ele é ignorado, e os outros valem (`test_one_unreadable_certificate_in_windows_does_not_drop_the_others`).
 
 Uma revisão independente também achou e confirmou problemas menores, todos corrigidos: foto JPEG progressiva válida recusada, miniatura maliciosa capaz de travar a busca, som com capa recusado, avisos fora da área visível e título comprido que escondia o número da foto.
 
@@ -90,7 +115,7 @@ Conferido com 291 arquivos feitos pelo Pillow, de 1 × 1 a 9248 × 6936: 195 ace
 ## Suítes automáticas
 
 - Go, `go test -p 1 ./... -count=1`: todos os 14 pacotes com testes passaram, com e sem os binários reais. `go vet` limpo.
-- Adaptador Python: 134 testes passaram.
+- Adaptador Python: 139 testes passaram.
 - Janela: 53 testes passaram. Typecheck limpo.
 - TypeScript: 355 passaram e 3 falharam. As falhas, e o arquivo `tests/integration/native.test.ts`, que não abre, dependem de arquivos ausentes nesta máquina: ZIPs do Deno e do FFmpeg, binários em `.tools/media` e `dwnl-test-harness.exe`. Com o computador muito carregado, os testes do instalador também estouram o limite de tempo; repetidos com folga, passaram.
 
