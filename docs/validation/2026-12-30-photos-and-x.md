@@ -39,6 +39,7 @@ Também com o app de verdade:
 A 0.5.0 foi instalada por cima da 0.4.100 neste PC, pelo instalador, sem forçar o app a fechar. Fila, histórico e preferências ficaram iguais. Depois, no app instalado:
 - **Pela janela:** o vídeo do TikTok que a 0.4.100 recusou duas vezes baixou em 540 × 962, e só a foto 2 de um post do X com 4 foi salva.
 - **Pela extensão instalada**, num Chrome com perfil temporário e a ponte real: busca nos quatro sites e download de uma foto do Instagram, uma do TikTok e um Short em 1080p. O Short foi buscado 6 vezes seguidas na versão final, sem falha.
+- **No navegador pessoal (Vivaldi)**, em 31/12: a extensão que já estava carregada passou sozinha da 0.4.100 para a 0.5.0 ao abrir o painel. Um vídeo do X foi baixado em 1276 × 720, com áudio.
 
 Uma atualização a partir da 0.4.1 pública não foi testada.
 
@@ -96,4 +97,4 @@ Outro revisor leu depois só as correções acima, em duas passadas, e achou cin
 - Dois dos cinco vídeos do TikTok tentados para medir tamanho foram recusados pelo TikTok ao visitante. Não foi verificado se ainda existem.
 - As fotos de um post são baixadas uma por vez.
 - WebP e HEIC não são salvos.
-- A extensão não foi carregada no Chrome pessoal.
+- No navegador pessoal, só um vídeo do X foi baixado. Fotos, Instagram, TikTok e YouTube foram testados no perfil temporário.
