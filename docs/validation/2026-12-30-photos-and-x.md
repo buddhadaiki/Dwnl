@@ -83,6 +83,10 @@ Outro revisor leu depois só as correções acima, em duas passadas, e achou cin
 - Num post que mudou, um MP3 pedido de novo podia abrir como MP4.
 - Uma condição do nome dos posts do X estava sem teste.
 
+A revisão automática do Codex no PR 13 achou mais um, confirmado e corrigido: uma foto JPEG progressiva danificada podia ser salva como boa. O Go recusa um tipo válido desses arquivos (com marcadores de reinício e cor reduzida), e para eles o app só conferia a ordem dos marcadores. Trocando um byte por vez num arquivo de teste, 301 de 328 versões danificadas passavam. Agora cada cor é decodificada por inteiro, como nas outras fotos (`TestVerifyPhotoRejectsABrokenRestartedJPEG`).
+
+Conferido com 291 arquivos feitos pelo Pillow, de 1 × 1 a 9248 × 6936: 195 aceitos, o maior em 2,4 s. Os outros 96 são CMYK com cor reduzida, que o Go não lê nem sem os marcadores. Um JPEG não tem soma de verificação: um dano que ainda forma uma imagem válida passa, nesta e em qualquer foto JPEG.
+
 ## Suítes automáticas
 
 - Go, `go test -p 1 ./... -count=1`: todos os 14 pacotes com testes passaram, com e sem os binários reais. `go vet` limpo.
