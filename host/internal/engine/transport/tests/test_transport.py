@@ -4,6 +4,7 @@ import pathlib
 import socket
 import io
 import http.client
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 from yt_dlp.networking.common import Request
@@ -13,6 +14,38 @@ ADAPTER = pathlib.Path(__file__).resolve().parents[1] / 'yt_dlp_plugins/extracto
 SPEC = importlib.util.spec_from_file_location('dwnl_transport', ADAPTER)
 transport = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(transport)
+
+
+# Public root certificates, as a list and Windows would hold them.
+SHIPPED_ROOT = '''-----BEGIN CERTIFICATE-----
+MIICCTCCAY6gAwIBAgINAgPlwGjvYxqccpBQUjAKBggqhkjOPQQDAzBHMQswCQYD
+VQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEUMBIG
+A1UEAxMLR1RTIFJvb3QgUjQwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAwMDAw
+WjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2Vz
+IExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjQwdjAQBgcqhkjOPQIBBgUrgQQAIgNi
+AATzdHOnaItgrkO4NcWBMHtLSZ37wWHO5t5GvWvVYRg1rkDdc/eJkTBa6zzuhXyi
+QHY7qca4R9gq55KRanPpsXI5nymfopjTX15YhmUPoYRlBtHci8nHc8iMai/lxKvR
+HYqjQjBAMA4GA1UdDwEB/wQEAwIBhjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQW
+BBSATNbrdP9JNqPV2Py1PsVq8JQdjDAKBggqhkjOPQQDAwNpADBmAjEA6ED/g94D
+9J+uHXqnLrmvT/aDHQ4thQEd0dlq7A/Cr8deVl5c1RxYIigL9zC2L7F8AjEA8GE8
+p/SgguMh1YQdc4acLa/KNJvxn7kjNuK8YAOdgLOaVsjh4rsUecrNIdSUtUlD
+-----END CERTIFICATE-----
+'''
+WINDOWS_ROOT = '''-----BEGIN CERTIFICATE-----
+MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQsw
+CQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2gg
+R3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00
+MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVTMSkwJwYDVQQKEyBJbnRlcm5ldCBT
+ZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNSRyBSb290IFgyMHYw
+EAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0HttwW
++1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9
+ItgKbppbd9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0T
+AQH/BAUwAwEB/zAdBgNVHQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZI
+zj0EAwMDaAAwZQIwe3lORlCEwkSHRhtFcP9Ymd70/aTSVaYgLXTWNLxBo1BfASdW
+tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
+/q4AaOeMSQ+2b1tbFfLn
+-----END CERTIFICATE-----
+'''
 
 
 class URLPolicyTests(unittest.TestCase):
@@ -194,11 +227,47 @@ class URLPolicyTests(unittest.TestCase):
     def test_tls_connects_only_to_checked_numeric_endpoint_and_original_hostname(self):
         sock=MagicMock();sock.getpeername.return_value=('8.8.8.8',443)
         tls=MagicMock();tls.wrap_socket.return_value=sock
-        with patch.object(transport,'public_addresses',return_value=[('8.8.8.8',443)]) as dns, patch.object(transport.socket,'socket',return_value=sock),patch.object(transport.ssl,'create_default_context',return_value=tls):
+        with patch.object(transport,'public_addresses',return_value=[('8.8.8.8',443)]) as dns, patch.object(transport.socket,'socket',return_value=sock),patch.object(transport,'tls_context',return_value=tls):
             self.assertIs(transport.dial_public('www.youtube.com',443,15,True),sock)
             dns.assert_called_once_with('www.youtube.com',443)
             sock.connect.assert_called_once_with(('8.8.8.8',443))
             tls.wrap_socket.assert_called_once_with(sock,server_hostname='www.youtube.com')
+
+    def trusted_names(self, windows, shipped):
+        """Roots the connection trusts, given what Windows stored and what yt-dlp ships."""
+        def stored(context, *_):
+            if windows:
+                context.load_verify_locations(cadata=windows)
+        with tempfile.TemporaryDirectory() as folder:
+            listing = pathlib.Path(folder, 'cacert.pem'); listing.write_text(shipped or '', encoding='ascii')
+            bundle = MagicMock(); bundle.where.return_value = str(listing)
+            transport.tls_context.cache_clear(); self.addCleanup(transport.tls_context.cache_clear)
+            with patch.object(transport.ssl.SSLContext, 'load_default_certs', stored), patch.object(transport, 'certifi', bundle if shipped else None):
+                context = transport.tls_context()
+        self.assertEqual(context.verify_mode, transport.ssl.CERT_REQUIRED); self.assertTrue(context.check_hostname)
+        return {dict(pair for part in root['subject'] for pair in part)['commonName'] for root in context.get_ca_certs()}
+
+    def test_new_windows_without_stored_roots_trusts_the_list_shipped_with_yt_dlp(self):
+        self.assertEqual(self.trusted_names(windows=None, shipped=SHIPPED_ROOT), {'GTS Root R4'})
+
+    def test_roots_stored_by_windows_stay_trusted_with_and_without_the_list(self):
+        self.assertEqual(self.trusted_names(windows=WINDOWS_ROOT, shipped=SHIPPED_ROOT), {'GTS Root R4', 'ISRG Root X2'})
+        self.assertEqual(self.trusted_names(windows=WINDOWS_ROOT, shipped=None), {'ISRG Root X2'})
+
+    def test_damaged_list_leaves_the_roots_stored_by_windows(self):
+        for damaged in ('\n', SHIPPED_ROOT[:200]):
+            with self.subTest(size=len(damaged)):
+                self.assertEqual(self.trusted_names(windows=WINDOWS_ROOT, shipped=damaged), {'ISRG Root X2'})
+
+    @unittest.skipUnless(hasattr(transport.ssl, 'enum_certificates'), 'Windows certificate store only')
+    def test_one_unreadable_certificate_in_windows_does_not_drop_the_others(self):
+        stored = {'ROOT': [(b'unreadable', 'x509_asn', True), (transport.ssl.PEM_cert_to_DER_cert(WINDOWS_ROOT), 'x509_asn', True)], 'CA': []}
+        with patch.object(transport.ssl, 'enum_certificates', stored.get):
+            self.assertEqual(self.trusted_names(windows='unreadable', shipped=SHIPPED_ROOT), {'GTS Root R4', 'ISRG Root X2'})
+
+    def test_every_connection_reuses_one_tls_context(self):
+        transport.tls_context.cache_clear(); self.addCleanup(transport.tls_context.cache_clear)
+        self.assertIs(transport.tls_context(), transport.tls_context())
 
     def test_wire_host_header_omits_the_default_port_for_its_scheme(self):
         for secure, port in ((True, 443), (False, 80)):
